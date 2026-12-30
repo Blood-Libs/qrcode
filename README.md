@@ -130,7 +130,7 @@ blood lint
 <!-- blood-libs:benchmarks:start -->
 ## Benchmarks (Blood `v0.0.26` / pkg `v0.1.0` vs Rust `1.101`)
 
-Measured on Linux x86_64 (AMD Ryzen 9 9950X3D, Ubuntu 24.04 Docker, Clang 18.1.3, LLD/`wasm-ld` 18.1.3, `rustc 1.101.0`, Node.js v22.24.0 V8, `wasm-opt` 108, `gzip -9 -n`) against `kennytm/qrcode-rust` 0.15.0 using identical fixtures, identical FNV-1a 64-bit output checksums (`11100563003980988302`), ABBA interleaving, and `5×` liveness gates. Full harness and all 22 libraries: [`Blood-Libs/benchmarks`](https://github.com/Blood-Libs/benchmarks).
+Measured on Linux x86_64 (AMD Ryzen 9 9950X3D, Ubuntu 24.04 Docker, Clang 18.1.3, LLD/`wasm-ld` 18.1.3, `rustc 1.101.0`, Node.js v22.24.0 V8, `wasm-opt` 108, `gzip -9 -n`) against `kennytm/qrcode-rust` 0.15.0 using identical fixtures, identical FNV-1a 64-bit output checksums (`11100563003980988302`), ABBA interleaving, and `5×` liveness gates. Full harness and all 30 libraries: [`Blood-Libs/benchmarks`](https://github.com/Blood-Libs/benchmarks).
 
 **Workload:** Encode 80 varied payloads (20 each at EC levels L/M/Q/H across Numeric, Alphanumeric, and UTF-8 Byte modes spanning QR versions v1–v21) with full Reed-Solomon ECC and ISO/IEC 18004 8-mask penalty scoring, verifying pixel-by-pixel matrix parity.
 
