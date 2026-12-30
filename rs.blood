@@ -75,32 +75,126 @@ pub const GF_LOG: [u8; 256] = [
     0x74u8, 0xd6u8, 0xf4u8, 0xeau8, 0xa8u8, 0x50u8, 0x58u8, 0xafu8,
 ]
 
+/// Doubled GF(256) antilog table (`GF_EXP_512[i] = alpha^(i % 255)` for `i in 0..512`),
+/// eliminating `% 255` and conditional subtraction from all GF(256) multiplications.
+priv const GF_EXP_512: [u8; 512] = [
+    0x01u8, 0x02u8, 0x04u8, 0x08u8, 0x10u8, 0x20u8, 0x40u8, 0x80u8,
+    0x1du8, 0x3au8, 0x74u8, 0xe8u8, 0xcdu8, 0x87u8, 0x13u8, 0x26u8,
+    0x4cu8, 0x98u8, 0x2du8, 0x5au8, 0xb4u8, 0x75u8, 0xeau8, 0xc9u8,
+    0x8fu8, 0x03u8, 0x06u8, 0x0cu8, 0x18u8, 0x30u8, 0x60u8, 0xc0u8,
+    0x9du8, 0x27u8, 0x4eu8, 0x9cu8, 0x25u8, 0x4au8, 0x94u8, 0x35u8,
+    0x6au8, 0xd4u8, 0xb5u8, 0x77u8, 0xeeu8, 0xc1u8, 0x9fu8, 0x23u8,
+    0x46u8, 0x8cu8, 0x05u8, 0x0au8, 0x14u8, 0x28u8, 0x50u8, 0xa0u8,
+    0x5du8, 0xbau8, 0x69u8, 0xd2u8, 0xb9u8, 0x6fu8, 0xdeu8, 0xa1u8,
+    0x5fu8, 0xbeu8, 0x61u8, 0xc2u8, 0x99u8, 0x2fu8, 0x5eu8, 0xbcu8,
+    0x65u8, 0xcau8, 0x89u8, 0x0fu8, 0x1eu8, 0x3cu8, 0x78u8, 0xf0u8,
+    0xfdu8, 0xe7u8, 0xd3u8, 0xbbu8, 0x6bu8, 0xd6u8, 0xb1u8, 0x7fu8,
+    0xfeu8, 0xe1u8, 0xdfu8, 0xa3u8, 0x5bu8, 0xb6u8, 0x71u8, 0xe2u8,
+    0xd9u8, 0xafu8, 0x43u8, 0x86u8, 0x11u8, 0x22u8, 0x44u8, 0x88u8,
+    0x0du8, 0x1au8, 0x34u8, 0x68u8, 0xd0u8, 0xbdu8, 0x67u8, 0xceu8,
+    0x81u8, 0x1fu8, 0x3eu8, 0x7cu8, 0xf8u8, 0xedu8, 0xc7u8, 0x93u8,
+    0x3bu8, 0x76u8, 0xecu8, 0xc5u8, 0x97u8, 0x33u8, 0x66u8, 0xccu8,
+    0x85u8, 0x17u8, 0x2eu8, 0x5cu8, 0xb8u8, 0x6du8, 0xdau8, 0xa9u8,
+    0x4fu8, 0x9eu8, 0x21u8, 0x42u8, 0x84u8, 0x15u8, 0x2au8, 0x54u8,
+    0xa8u8, 0x4du8, 0x9au8, 0x29u8, 0x52u8, 0xa4u8, 0x55u8, 0xaau8,
+    0x49u8, 0x92u8, 0x39u8, 0x72u8, 0xe4u8, 0xd5u8, 0xb7u8, 0x73u8,
+    0xe6u8, 0xd1u8, 0xbfu8, 0x63u8, 0xc6u8, 0x91u8, 0x3fu8, 0x7eu8,
+    0xfcu8, 0xe5u8, 0xd7u8, 0xb3u8, 0x7bu8, 0xf6u8, 0xf1u8, 0xffu8,
+    0xe3u8, 0xdbu8, 0xabu8, 0x4bu8, 0x96u8, 0x31u8, 0x62u8, 0xc4u8,
+    0x95u8, 0x37u8, 0x6eu8, 0xdcu8, 0xa5u8, 0x57u8, 0xaeu8, 0x41u8,
+    0x82u8, 0x19u8, 0x32u8, 0x64u8, 0xc8u8, 0x8du8, 0x07u8, 0x0eu8,
+    0x1cu8, 0x38u8, 0x70u8, 0xe0u8, 0xddu8, 0xa7u8, 0x53u8, 0xa6u8,
+    0x51u8, 0xa2u8, 0x59u8, 0xb2u8, 0x79u8, 0xf2u8, 0xf9u8, 0xefu8,
+    0xc3u8, 0x9bu8, 0x2bu8, 0x56u8, 0xacu8, 0x45u8, 0x8au8, 0x09u8,
+    0x12u8, 0x24u8, 0x48u8, 0x90u8, 0x3du8, 0x7au8, 0xf4u8, 0xf5u8,
+    0xf7u8, 0xf3u8, 0xfbu8, 0xebu8, 0xcbu8, 0x8bu8, 0x0bu8, 0x16u8,
+    0x2cu8, 0x58u8, 0xb0u8, 0x7du8, 0xfau8, 0xe9u8, 0xcfu8, 0x83u8,
+    0x1bu8, 0x36u8, 0x6cu8, 0xd8u8, 0xadu8, 0x47u8, 0x8eu8, 0x01u8,
+    0x02u8, 0x04u8, 0x08u8, 0x10u8, 0x20u8, 0x40u8, 0x80u8, 0x1du8,
+    0x3au8, 0x74u8, 0xe8u8, 0xcdu8, 0x87u8, 0x13u8, 0x26u8, 0x4cu8,
+    0x98u8, 0x2du8, 0x5au8, 0xb4u8, 0x75u8, 0xeau8, 0xc9u8, 0x8fu8,
+    0x03u8, 0x06u8, 0x0cu8, 0x18u8, 0x30u8, 0x60u8, 0xc0u8, 0x9du8,
+    0x27u8, 0x4eu8, 0x9cu8, 0x25u8, 0x4au8, 0x94u8, 0x35u8, 0x6au8,
+    0xd4u8, 0xb5u8, 0x77u8, 0xeeu8, 0xc1u8, 0x9fu8, 0x23u8, 0x46u8,
+    0x8cu8, 0x05u8, 0x0au8, 0x14u8, 0x28u8, 0x50u8, 0xa0u8, 0x5du8,
+    0xbau8, 0x69u8, 0xd2u8, 0xb9u8, 0x6fu8, 0xdeu8, 0xa1u8, 0x5fu8,
+    0xbeu8, 0x61u8, 0xc2u8, 0x99u8, 0x2fu8, 0x5eu8, 0xbcu8, 0x65u8,
+    0xcau8, 0x89u8, 0x0fu8, 0x1eu8, 0x3cu8, 0x78u8, 0xf0u8, 0xfdu8,
+    0xe7u8, 0xd3u8, 0xbbu8, 0x6bu8, 0xd6u8, 0xb1u8, 0x7fu8, 0xfeu8,
+    0xe1u8, 0xdfu8, 0xa3u8, 0x5bu8, 0xb6u8, 0x71u8, 0xe2u8, 0xd9u8,
+    0xafu8, 0x43u8, 0x86u8, 0x11u8, 0x22u8, 0x44u8, 0x88u8, 0x0du8,
+    0x1au8, 0x34u8, 0x68u8, 0xd0u8, 0xbdu8, 0x67u8, 0xceu8, 0x81u8,
+    0x1fu8, 0x3eu8, 0x7cu8, 0xf8u8, 0xedu8, 0xc7u8, 0x93u8, 0x3bu8,
+    0x76u8, 0xecu8, 0xc5u8, 0x97u8, 0x33u8, 0x66u8, 0xccu8, 0x85u8,
+    0x17u8, 0x2eu8, 0x5cu8, 0xb8u8, 0x6du8, 0xdau8, 0xa9u8, 0x4fu8,
+    0x9eu8, 0x21u8, 0x42u8, 0x84u8, 0x15u8, 0x2au8, 0x54u8, 0xa8u8,
+    0x4du8, 0x9au8, 0x29u8, 0x52u8, 0xa4u8, 0x55u8, 0xaau8, 0x49u8,
+    0x92u8, 0x39u8, 0x72u8, 0xe4u8, 0xd5u8, 0xb7u8, 0x73u8, 0xe6u8,
+    0xd1u8, 0xbfu8, 0x63u8, 0xc6u8, 0x91u8, 0x3fu8, 0x7eu8, 0xfcu8,
+    0xe5u8, 0xd7u8, 0xb3u8, 0x7bu8, 0xf6u8, 0xf1u8, 0xffu8, 0xe3u8,
+    0xdbu8, 0xabu8, 0x4bu8, 0x96u8, 0x31u8, 0x62u8, 0xc4u8, 0x95u8,
+    0x37u8, 0x6eu8, 0xdcu8, 0xa5u8, 0x57u8, 0xaeu8, 0x41u8, 0x82u8,
+    0x19u8, 0x32u8, 0x64u8, 0xc8u8, 0x8du8, 0x07u8, 0x0eu8, 0x1cu8,
+    0x38u8, 0x70u8, 0xe0u8, 0xddu8, 0xa7u8, 0x53u8, 0xa6u8, 0x51u8,
+    0xa2u8, 0x59u8, 0xb2u8, 0x79u8, 0xf2u8, 0xf9u8, 0xefu8, 0xc3u8,
+    0x9bu8, 0x2bu8, 0x56u8, 0xacu8, 0x45u8, 0x8au8, 0x09u8, 0x12u8,
+    0x24u8, 0x48u8, 0x90u8, 0x3du8, 0x7au8, 0xf4u8, 0xf5u8, 0xf7u8,
+    0xf3u8, 0xfbu8, 0xebu8, 0xcbu8, 0x8bu8, 0x0bu8, 0x16u8, 0x2cu8,
+    0x58u8, 0xb0u8, 0x7du8, 0xfau8, 0xe9u8, 0xcfu8, 0x83u8, 0x1bu8,
+    0x36u8, 0x6cu8, 0xd8u8, 0xadu8, 0x47u8, 0x8eu8, 0x01u8, 0x02u8,
+]
+
+/// Precomputed ISO/IEC 18004 Annex A Reed-Solomon generator log polynomials for all 18 EC lengths
+/// used across Normal QR Versions 1..=40 and Micro QR Versions M1..=M4 (zero runtime synthesis).
+priv const RS_GEN_2: [u8; 2] = [0x19u8, 0x01u8]
+priv const RS_GEN_5: [u8; 5] = [0x71u8, 0xa4u8, 0xa6u8, 0x77u8, 0x0au8]
+priv const RS_GEN_6: [u8; 6] = [0xa6u8, 0x00u8, 0x86u8, 0x05u8, 0xb0u8, 0x0fu8]
+priv const RS_GEN_7: [u8; 7] = [0x57u8, 0xe5u8, 0x92u8, 0x95u8, 0xeeu8, 0x66u8, 0x15u8]
+priv const RS_GEN_8: [u8; 8] = [0xafu8, 0xeeu8, 0xd0u8, 0xf9u8, 0xd7u8, 0xfcu8, 0xc4u8, 0x1cu8]
+priv const RS_GEN_10: [u8; 10] = [0xfbu8, 0x43u8, 0x2eu8, 0x3du8, 0x76u8, 0x46u8, 0x40u8, 0x5eu8, 0x20u8, 0x2du8]
+priv const RS_GEN_13: [u8; 13] = [0x4au8, 0x98u8, 0xb0u8, 0x64u8, 0x56u8, 0x64u8, 0x6au8, 0x68u8, 0x82u8, 0xdau8, 0xceu8, 0x8cu8, 0x4eu8]
+priv const RS_GEN_14: [u8; 14] = [0xc7u8, 0xf9u8, 0x9bu8, 0x30u8, 0xbeu8, 0x7cu8, 0xdau8, 0x89u8, 0xd8u8, 0x57u8, 0xcfu8, 0x3bu8, 0x16u8, 0x5bu8]
+priv const RS_GEN_15: [u8; 15] = [0x08u8, 0xb7u8, 0x3du8, 0x5bu8, 0xcau8, 0x25u8, 0x33u8, 0x3au8, 0x3au8, 0xedu8, 0x8cu8, 0x7cu8, 0x05u8, 0x63u8, 0x69u8]
+priv const RS_GEN_16: [u8; 16] = [0x78u8, 0x68u8, 0x6bu8, 0x6du8, 0x66u8, 0xa1u8, 0x4cu8, 0x03u8, 0x5bu8, 0xbfu8, 0x93u8, 0xa9u8, 0xb6u8, 0xc2u8, 0xe1u8, 0x78u8]
+priv const RS_GEN_17: [u8; 17] = [0x2bu8, 0x8bu8, 0xceu8, 0x4eu8, 0x2bu8, 0xefu8, 0x7bu8, 0xceu8, 0xd6u8, 0x93u8, 0x18u8, 0x63u8, 0x96u8, 0x27u8, 0xf3u8, 0xa3u8, 0x88u8]
+priv const RS_GEN_18: [u8; 18] = [0xd7u8, 0xeau8, 0x9eu8, 0x5eu8, 0xb8u8, 0x61u8, 0x76u8, 0xaau8, 0x4fu8, 0xbbu8, 0x98u8, 0x94u8, 0xfcu8, 0xb3u8, 0x05u8, 0x62u8, 0x60u8, 0x99u8]
+priv const RS_GEN_20: [u8; 20] = [0x11u8, 0x3cu8, 0x4fu8, 0x32u8, 0x3du8, 0xa3u8, 0x1au8, 0xbbu8, 0xcau8, 0xb4u8, 0xddu8, 0xe1u8, 0x53u8, 0xefu8, 0x9cu8, 0xa4u8, 0xd4u8, 0xd4u8, 0xbcu8, 0xbeu8]
+priv const RS_GEN_22: [u8; 22] = [0xd2u8, 0xabu8, 0xf7u8, 0xf2u8, 0x5du8, 0xe6u8, 0x0eu8, 0x6du8, 0xddu8, 0x35u8, 0xc8u8, 0x4au8, 0x08u8, 0xacu8, 0x62u8, 0x50u8, 0xdbu8, 0x86u8, 0xa0u8, 0x69u8, 0xa5u8, 0xe7u8]
+priv const RS_GEN_24: [u8; 24] = [0xe5u8, 0x79u8, 0x87u8, 0x30u8, 0xd3u8, 0x75u8, 0xfbu8, 0x7eu8, 0x9fu8, 0xb4u8, 0xa9u8, 0x98u8, 0xc0u8, 0xe2u8, 0xe4u8, 0xdau8, 0x6fu8, 0x00u8, 0x75u8, 0xe8u8, 0x57u8, 0x60u8, 0xe3u8, 0x15u8]
+priv const RS_GEN_26: [u8; 26] = [0xadu8, 0x7du8, 0x9eu8, 0x02u8, 0x67u8, 0xb6u8, 0x76u8, 0x11u8, 0x91u8, 0xc9u8, 0x6fu8, 0x1cu8, 0xa5u8, 0x35u8, 0xa1u8, 0x15u8, 0xf5u8, 0x8eu8, 0x0du8, 0x66u8, 0x30u8, 0xe3u8, 0x99u8, 0x91u8, 0xdau8, 0x46u8]
+priv const RS_GEN_28: [u8; 28] = [0xa8u8, 0xdfu8, 0xc8u8, 0x68u8, 0xe0u8, 0xeau8, 0x6cu8, 0xb4u8, 0x6eu8, 0xbeu8, 0xc3u8, 0x93u8, 0xcdu8, 0x1bu8, 0xe8u8, 0xc9u8, 0x15u8, 0x2bu8, 0xf5u8, 0x57u8, 0x2au8, 0xc3u8, 0xd4u8, 0x77u8, 0xf2u8, 0x25u8, 0x09u8, 0x7bu8]
+priv const RS_GEN_30: [u8; 30] = [0x29u8, 0xadu8, 0x91u8, 0x98u8, 0xd8u8, 0x1fu8, 0xb3u8, 0xb6u8, 0x32u8, 0x30u8, 0x6eu8, 0x56u8, 0xefu8, 0x60u8, 0xdeu8, 0x7du8, 0x2au8, 0xadu8, 0xe2u8, 0xc1u8, 0xe0u8, 0x82u8, 0x9cu8, 0x25u8, 0xfbu8, 0xd8u8, 0xeeu8, 0x28u8, 0xc0u8, 0xb4u8]
+
 /// Multiply two elements in GF(256) (`0x11D`).
+@inline
+@overflow(wrap)
 pub fn gf_mul(a: u8, b: u8) -> u8 {
     if a == 0u8 || b == 0u8 {
         return 0u8
     }
-    let s: u64 = GF_LOG[a.to_u64()].to_u64() + GF_LOG[b.to_u64()].to_u64()
-    GF_EXP[s % 255u64]
+    GF_EXP_512[GF_LOG[a.to_u64()].to_u64() + GF_LOG[b.to_u64()].to_u64()]
 }
 
 /// Compute `alpha^exp` in GF(256).
+@inline
 pub fn gf_pow(exp: u64) -> u8 {
     GF_EXP[exp % 255u64]
 }
 
 /// Multiplicative inverse of a non-zero element in GF(256) (`0` maps to `0`).
+@inline
+@overflow(wrap)
 pub fn gf_inv(a: u8) -> u8 {
     if a == 0u8 {
         return 0u8
     }
-    let log_a: u64 = GF_LOG[a.to_u64()].to_u64()
-    GF_EXP[(255u64 - log_a) % 255u64]
+    GF_EXP[255u64 - GF_LOG[a.to_u64()].to_u64()]
 }
 
 /// Build the Reed-Solomon generator polynomial of degree `ec_len`:
 /// `g(x) = (x - alpha^0)(x - alpha^1)...(x - alpha^(ec_len - 1))`.
 /// Returns coefficients in descending degree order (`len == ec_len + 1`, leading coeff `1`).
+@overflow(wrap)
 pub fn rs_generator_poly(ec_len: u64) -> Vec<u8> {
     let gen: Vec<u8> = Vec.with_capacity(ec_len + 1u64)
     gen.push(1u8)
@@ -109,14 +203,12 @@ pub fn rs_generator_poly(ec_len: u64) -> Vec<u8> {
         let prev_len: u64 = gen.len()
         gen.push(0u8)
         // Multiply `gen` by `(x - root)` = `(x + root)` in GF(256), high-to-low.
-        loop (j: u64 = prev_len) {
-            if j == 0u64 {
-                break
-            }
+        let j: u64 = prev_len
+        while j > 0u64 {
             let idx: u64 = j - 1u64
             let shifted: u8 = gf_mul(gen[idx], root)
             gen[j] = gen[j] ^ shifted
-            continue(idx)
+            j = idx
         }
     }
     gen
@@ -124,6 +216,7 @@ pub fn rs_generator_poly(ec_len: u64) -> Vec<u8> {
 
 /// Build the log-form denominator coefficients (dropping the leading `1` term) matching
 /// ISO/IEC 18004 Annex A and `qrcode-rust`'s `GENERATOR_POLYNOMIALS[ec_len]`.
+@overflow(wrap)
 pub fn rs_generator_log_poly(ec_len: u64) -> Vec<u8> {
     let poly: Vec<u8> = rs_generator_poly(ec_len)
     let logs: Vec<u8> = Vec.with_capacity(ec_len)
@@ -133,39 +226,140 @@ pub fn rs_generator_log_poly(ec_len: u64) -> Vec<u8> {
     logs
 }
 
+/// LFSR Reed-Solomon encoder writing `ec_len` parity bytes (`ec_len <= 32`) directly into
+/// `interleaved_ec[j * stride + block_idx]` using a stack register (zero heap allocations).
+@overflow(wrap)
+priv fn rs_encode_block_interleaved(
+    data: [u8],
+    gen_logs: [u8],
+    mut out: Vec<u8>,
+    block_idx: u64,
+    stride: u64,
+) {
+    let ec_len: u64 = gen_logs.len()
+    let rem: [u8; 32] = [0u8; 32]
+    let last: u64 = ec_len - 1u64
+    let data_len: u64 = data.len()
+    let i: u64 = 0u64
+    while i < data_len {
+        let factor: u8 = data[i] ^ rem[0u64]
+        if factor != 0u8 {
+            let log_f: u64 = GF_LOG[factor.to_u64()].to_u64()
+            let j: u64 = 0u64
+            while j < last {
+                rem[j] = rem[j + 1u64] ^ GF_EXP_512[log_f + gen_logs[j].to_u64()]
+                j += 1u64
+            }
+            rem[last] = GF_EXP_512[log_f + gen_logs[last].to_u64()]
+        } else {
+            let j: u64 = 0u64
+            while j < last {
+                rem[j] = rem[j + 1u64]
+                j += 1u64
+            }
+            rem[last] = 0u8
+        }
+        i += 1u64
+    }
+    let j: u64 = 0u64
+    let dst: u64 = block_idx
+    while j < ec_len {
+        out[dst] = rem[j]
+        dst += stride
+        j += 1u64
+    }
+}
+
+/// Dispatch to the precomputed ISO/IEC 18004 generator log table for `ec_len`, encoding directly
+/// into the interleaved EC output buffer.
+@overflow(wrap)
+priv fn rs_encode_iso_interleaved(
+    data: [u8],
+    ec_len: u64,
+    mut out: Vec<u8>,
+    block_idx: u64,
+    stride: u64,
+) {
+    if ec_len == 7u64 {
+        rs_encode_block_interleaved(data, RS_GEN_7, mut out, block_idx, stride)
+    } else if ec_len == 10u64 {
+        rs_encode_block_interleaved(data, RS_GEN_10, mut out, block_idx, stride)
+    } else if ec_len == 13u64 {
+        rs_encode_block_interleaved(data, RS_GEN_13, mut out, block_idx, stride)
+    } else if ec_len == 15u64 {
+        rs_encode_block_interleaved(data, RS_GEN_15, mut out, block_idx, stride)
+    } else if ec_len == 16u64 {
+        rs_encode_block_interleaved(data, RS_GEN_16, mut out, block_idx, stride)
+    } else if ec_len == 17u64 {
+        rs_encode_block_interleaved(data, RS_GEN_17, mut out, block_idx, stride)
+    } else if ec_len == 18u64 {
+        rs_encode_block_interleaved(data, RS_GEN_18, mut out, block_idx, stride)
+    } else if ec_len == 20u64 {
+        rs_encode_block_interleaved(data, RS_GEN_20, mut out, block_idx, stride)
+    } else if ec_len == 22u64 {
+        rs_encode_block_interleaved(data, RS_GEN_22, mut out, block_idx, stride)
+    } else if ec_len == 24u64 {
+        rs_encode_block_interleaved(data, RS_GEN_24, mut out, block_idx, stride)
+    } else if ec_len == 26u64 {
+        rs_encode_block_interleaved(data, RS_GEN_26, mut out, block_idx, stride)
+    } else if ec_len == 28u64 {
+        rs_encode_block_interleaved(data, RS_GEN_28, mut out, block_idx, stride)
+    } else if ec_len == 30u64 {
+        rs_encode_block_interleaved(data, RS_GEN_30, mut out, block_idx, stride)
+    } else if ec_len == 2u64 {
+        rs_encode_block_interleaved(data, RS_GEN_2, mut out, block_idx, stride)
+    } else if ec_len == 5u64 {
+        rs_encode_block_interleaved(data, RS_GEN_5, mut out, block_idx, stride)
+    } else if ec_len == 6u64 {
+        rs_encode_block_interleaved(data, RS_GEN_6, mut out, block_idx, stride)
+    } else if ec_len == 8u64 {
+        rs_encode_block_interleaved(data, RS_GEN_8, mut out, block_idx, stride)
+    } else if ec_len == 14u64 {
+        rs_encode_block_interleaved(data, RS_GEN_14, mut out, block_idx, stride)
+    } else {
+        let gen_logs: Vec<u8> = rs_generator_log_poly(ec_len)
+        let ec: Vec<u8> = rs_encode_with_gen(data, gen_logs.view_of())
+        let j: u64 = 0u64
+        let dst: u64 = block_idx
+        while j < ec_len {
+            out[dst] = ec[j]
+            dst += stride
+            j += 1u64
+        }
+    }
+}
+
+@overflow(wrap)
 priv fn rs_encode_with_gen(data: [u8], gen_logs: [u8]) -> Vec<u8> {
     let ec_len: u64 = gen_logs.len()
     if ec_len == 0u64 {
         return []
     }
+    let rem: Vec<u8> = Vec.filled<u8>(ec_len, 0u8)
+    let last: u64 = ec_len - 1u64
     let data_len: u64 = data.len()
-    let rem: Vec<u8> = Vec.with_capacity(data_len + ec_len)
-    for i in 0u64..data_len {
-        rem.push(data[i])
-    }
-    for _ in 0u64..ec_len {
-        rem.push(0u8)
-    }
-
-    for i in 0u64..data_len {
-        let lead: u8 = rem[i]
-        if lead == 0u8 {
-            continue
+    let i: u64 = 0u64
+    while i < data_len {
+        let factor: u8 = data[i] ^ rem[0u64]
+        if factor != 0u8 {
+            let log_f: u64 = GF_LOG[factor.to_u64()].to_u64()
+            let j: u64 = 0u64
+            while j < last {
+                rem[j] = rem[j + 1u64] ^ GF_EXP_512[log_f + gen_logs[j].to_u64()]
+                j += 1u64
+            }
+            rem[last] = GF_EXP_512[log_f + gen_logs[last].to_u64()]
+        } else {
+            let j: u64 = 0u64
+            while j < last {
+                rem[j] = rem[j + 1u64]
+                j += 1u64
+            }
+            rem[last] = 0u8
         }
-        let log_lead: u64 = GF_LOG[lead.to_u64()].to_u64()
-        let base: u64 = i + 1u64
-        for j in 0u64..ec_len {
-            let s: u64 = gen_logs[j].to_u64() + log_lead
-            let exp_idx: u64 = if s >= 255u64 { s - 255u64 } else { s }
-            rem[base + j] = rem[base + j] ^ GF_EXP[exp_idx]
-        }
+        i += 1u64
     }
-
-    let out: Vec<u8> = Vec.with_capacity(ec_len)
-    for j in 0u64..ec_len {
-        out.push(rem[data_len + j])
-    }
-    out
+    rem
 }
 
 /// Compute `ec_len` Reed-Solomon error correction bytes for `data` over GF(256).
@@ -179,6 +373,7 @@ pub fn rs_encode(data: [u8], ec_len: u64) -> Vec<u8> {
 
 /// Evaluate the `ec_len` Reed-Solomon syndromes `S_k = C(alpha^k)` for `k = 0..ec_len`.
 /// Every valid RS codeword has all `ec_len` syndromes equal to `0`.
+@overflow(wrap)
 pub fn rs_syndromes(codeword: [u8], ec_len: u64) -> Vec<u8> {
     let syn: Vec<u8> = Vec.with_capacity(ec_len)
     let n: u64 = codeword.len()
@@ -189,8 +384,7 @@ pub fn rs_syndromes(codeword: [u8], ec_len: u64) -> Vec<u8> {
             let prod: u8 = if acc == 0u8 {
                 0u8
             } else {
-                let s: u64 = GF_LOG[acc.to_u64()].to_u64() + log_k
-                GF_EXP[if s >= 255u64 { s - 255u64 } else { s }]
+                GF_EXP_512[GF_LOG[acc.to_u64()].to_u64() + log_k]
             }
             acc = prod ^ codeword[i]
         }
@@ -200,6 +394,7 @@ pub fn rs_syndromes(codeword: [u8], ec_len: u64) -> Vec<u8> {
 }
 
 /// Return `true` iff `data || ec` has all zero Reed-Solomon syndromes.
+@overflow(wrap)
 pub fn rs_verify(data: [u8], ec: [u8]) -> bool {
     let ec_len: u64 = ec.len()
     let data_len: u64 = data.len()
@@ -210,8 +405,7 @@ pub fn rs_verify(data: [u8], ec: [u8]) -> bool {
             let prod: u8 = if acc == 0u8 {
                 0u8
             } else {
-                let s: u64 = GF_LOG[acc.to_u64()].to_u64() + log_k
-                GF_EXP[if s >= 255u64 { s - 255u64 } else { s }]
+                GF_EXP_512[GF_LOG[acc.to_u64()].to_u64() + log_k]
             }
             acc = prod ^ data[i]
         }
@@ -219,8 +413,7 @@ pub fn rs_verify(data: [u8], ec: [u8]) -> bool {
             let prod: u8 = if acc == 0u8 {
                 0u8
             } else {
-                let s: u64 = GF_LOG[acc.to_u64()].to_u64() + log_k
-                GF_EXP[if s >= 255u64 { s - 255u64 } else { s }]
+                GF_EXP_512[GF_LOG[acc.to_u64()].to_u64() + log_k]
             }
             acc = prod ^ ec[i]
         }
@@ -456,7 +649,9 @@ pub fn interleave_blocks(blocks: [Vec<u8>]) -> Vec<u8> {
 }
 
 /// Split `rawbits` into Group 1 and Group 2 data blocks, compute Reed-Solomon EC bytes
-/// for every block, and return `(interleaved_data, interleaved_ec)`.
+/// directly into interleaved output buffers with zero per-block heap allocations, and return
+/// `(interleaved_data, interleaved_ec)`.
+@overflow(wrap)
 pub fn construct_codewords(
     rawbits: [u8],
     version: Version,
@@ -468,35 +663,69 @@ pub fn construct_codewords(
         fail .DataTooLong
     }
 
-    let num_blocks: u64 = spec.block_1_count + spec.block_2_count
-    let gen_logs: Vec<u8> = rs_generator_log_poly(spec.ec_bytes_per_block)
-    let data_blocks: Vec<Vec<u8>> = Vec.with_capacity(num_blocks)
-    let ec_blocks: Vec<Vec<u8>> = Vec.with_capacity(num_blocks)
+    let b1_cnt: u64 = spec.block_1_count
+    let b1_sz: u64 = spec.block_1_size
+    let b2_cnt: u64 = spec.block_2_count
+    let b2_sz: u64 = spec.block_2_size
+    let num_blocks: u64 = b1_cnt + b2_cnt
+    let ec_len: u64 = spec.ec_bytes_per_block
 
+    let interleaved_ec: Vec<u8> = Vec.filled<u8>(num_blocks * ec_len, 0u8)
+
+    // Encode each block directly from its rawbits slice into `interleaved_ec` (0 intermediate allocs).
     let offset: u64 = 0u64
-    for _ in 0u64..spec.block_1_count {
-        let blk: Vec<u8> = Vec.with_capacity(spec.block_1_size)
-        for j in 0u64..spec.block_1_size {
-            blk.push(rawbits[offset + j])
-        }
-        let ec: Vec<u8> = rs_encode_with_gen(blk.view_of(), gen_logs.view_of())
-        data_blocks.push(move blk)
-        ec_blocks.push(move ec)
-        offset += spec.block_1_size
+    let blk_idx: u64 = 0u64
+    while blk_idx < b1_cnt {
+        rs_encode_iso_interleaved(rawbits[offset..(offset + b1_sz)], ec_len, mut interleaved_ec, blk_idx, num_blocks)
+        offset += b1_sz
+        blk_idx += 1u64
     }
-    for _ in 0u64..spec.block_2_count {
-        let blk: Vec<u8> = Vec.with_capacity(spec.block_2_size)
-        for j in 0u64..spec.block_2_size {
-            blk.push(rawbits[offset + j])
-        }
-        let ec: Vec<u8> = rs_encode_with_gen(blk.view_of(), gen_logs.view_of())
-        data_blocks.push(move blk)
-        ec_blocks.push(move ec)
-        offset += spec.block_2_size
+    let b2_i: u64 = 0u64
+    while b2_i < b2_cnt {
+        rs_encode_iso_interleaved(rawbits[offset..(offset + b2_sz)], ec_len, mut interleaved_ec, blk_idx, num_blocks)
+        offset += b2_sz
+        blk_idx += 1u64
+        b2_i += 1u64
     }
 
-    let interleaved_data: Vec<u8> = interleave_blocks(data_blocks.view_of())
-    let interleaved_ec: Vec<u8> = interleave_blocks(ec_blocks.view_of())
+    // Interleave data codewords directly from `rawbits` without allocating per-block Vecs.
+    let interleaved_data: Vec<u8> = Vec.with_capacity(total_data)
+    if num_blocks == 1u64 {
+        interleaved_data.push_bytes(rawbits)
+    } else {
+        let g2_base: u64 = b1_cnt * b1_sz
+        let col: u64 = 0u64
+        while col < b1_sz {
+            let b: u64 = 0u64
+            let src: u64 = col
+            while b < b1_cnt {
+                interleaved_data.push(rawbits[src])
+                src += b1_sz
+                b += 1u64
+            }
+            let b2: u64 = 0u64
+            let src2: u64 = g2_base + col
+            while b2 < b2_cnt {
+                interleaved_data.push(rawbits[src2])
+                src2 += b2_sz
+                b2 += 1u64
+            }
+            col += 1u64
+        }
+        // Remaining columns present only in Group 2 blocks (b2_sz > b1_sz when b2_cnt > 0).
+        if b2_cnt > 0u64 {
+            while col < b2_sz {
+                let b2: u64 = 0u64
+                let src2: u64 = g2_base + col
+                while b2 < b2_cnt {
+                    interleaved_data.push(rawbits[src2])
+                    src2 += b2_sz
+                    b2 += 1u64
+                }
+                col += 1u64
+            }
+        }
+    }
     (move interleaved_data, move interleaved_ec)
 }
 

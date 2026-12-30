@@ -89,10 +89,10 @@ pub fn QrCode.with_bits(move bits: Bits, ec_level: EcLevel) -> QrCode fails { Qr
     let canvas: Canvas = Canvas.new(version, ec_level)
     canvas.draw_all_functional_patterns()
     canvas.draw_data(encoded_data.view_of(), ec_data.view_of())
-    let (best_canvas, best_mask) = canvas.apply_best_mask()?
+    let (colors, best_mask) = canvas_apply_best_mask_to_colors(move canvas)?
     let w: u64 = version.width()
     QrCode {
-        content: best_canvas.into_colors(),
+        content: move colors,
         version,
         ec_level,
         mask: best_mask,
@@ -101,26 +101,31 @@ pub fn QrCode.with_bits(move bits: Bits, ec_level: EcLevel) -> QrCode fails { Qr
 }
 
 /// Symbol version (Normal `1..=40` or Micro `1..=4`).
+@inline
 pub fn QrCode.version(q: QrCode) -> Version {
     q.version
 }
 
 /// Error correction level of `q`.
+@inline
 pub fn QrCode.error_correction_level(q: QrCode) -> EcLevel {
     q.ec_level
 }
 
 /// Winning ISO mask pattern selected for `q`.
+@inline
 pub fn QrCode.mask_pattern(q: QrCode) -> MaskPattern {
     q.mask
 }
 
 /// Side length of `q` in modules (excluding quiet zone).
+@inline
 pub fn QrCode.width(q: QrCode) -> u64 {
     q.width
 }
 
 /// Module color at column `x`, row `y` (`0 <= x, y < width`).
+@inline
 pub fn QrCode.at(q: QrCode, x: u64, y: u64) -> Color {
     q.content[y * q.width + x]
 }
@@ -150,6 +155,7 @@ pub fn QrCode.to_colors(q: QrCode) -> Vec<Color> {
 }
 
 /// Consume `q` and return its flat row-major `Vec<Color>`.
+@inline
 pub fn QrCode.into_colors(move q: QrCode) -> Vec<Color> {
     q.content
 }

@@ -494,3 +494,53 @@ test "property: random payloads across all EC levels round-trip matrix extractio
     let recovered: Vec<u8> = q.extract_and_verify_codewords()?
     assert recovered == expected_bits.into_bytes()
 }
+
+fn verify_swar_matches_reference(v: u8, payload: str, ec_level: EcLevel) fails { QrError } {
+    let ver: Version = .Normal(v)
+    let bits: Bits = Bits.new(ver)
+    bits.push_optimal_data(payload)?
+    bits.push_terminator(ec_level)?
+    let raw: Vec<u8> = bits.into_bytes()
+    let (enc, ec) = construct_codewords(raw.view_of(), ver, ec_level)?
+    let base: Canvas = Canvas.new(ver, ec_level)
+    base.draw_all_functional_patterns()
+    base.draw_data(enc.view_of(), ec.view_of())
+
+    let all_masks: [MaskPattern; 8] = [
+        .Checkerboard, .HorizontalLines, .VerticalLines, .DiagonalLines,
+        .LargeCheckerboard, .Fields, .Diamonds, .Meadow,
+    ]
+    let ref_best_score: u64 = std.u64.MAX
+    let ref_best_mask: MaskPattern = .Checkerboard
+    for pat in all_masks {
+        let cand: Canvas = base.clone()
+        cand.apply_mask(pat)?
+        let sc: u64 = cand.penalty_score()
+        if sc < ref_best_score {
+            ref_best_score = sc
+            ref_best_mask = pat
+        }
+    }
+    let (swar_canvas, swar_mask) = base.apply_best_mask()?
+    assert swar_mask == ref_best_mask
+    assert swar_canvas.penalty_score() == ref_best_score
+}
+
+test "SWAR bitboard mask scorer matches Canvas.penalty_score across 1/2-word boundary versions" {
+    // v1 (w=21), v11 (w=61), v12 (w=65, format straddles 64), v13 (w=69, format straddles 64)
+    verify_swar_matches_reference(1u8, "SWAR-01234567", .Q)?
+    verify_swar_matches_reference(11u8, "swar-boundary-check-0123456789-ABCDEFG-v11", .Q)?
+    verify_swar_matches_reference(12u8, "swar-boundary-check-0123456789-ABCDEFG-v12-straddle64", .Q)?
+    verify_swar_matches_reference(13u8, "swar-boundary-check-0123456789-ABCDEFG-v13-straddle64", .H)?
+}
+
+test "SWAR bitboard mask scorer matches Canvas.penalty_score across 2/3-word boundary versions" {
+    // v27 (w=125), v28 (w=129, format straddles 128), v29 (w=133, format straddles 128)
+    verify_swar_matches_reference(27u8, "swar-boundary-check-0123456789-ABCDEFG-v27", .M)?
+    verify_swar_matches_reference(28u8, "swar-boundary-check-0123456789-ABCDEFG-v28-straddle128", .Q)?
+    verify_swar_matches_reference(29u8, "swar-boundary-check-0123456789-ABCDEFG-v29-straddle128", .H)?
+}
+
+test "SWAR bitboard mask scorer matches Canvas.penalty_score on v40 (177x177)" {
+    verify_swar_matches_reference(40u8, "swar-boundary-check-0123456789-ABCDEFG-v40-max-version", .Q)?
+}

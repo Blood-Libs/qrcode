@@ -1,6 +1,7 @@
 /// Optimal data segmentation (Numeric / Alphanumeric / Byte / Shift-JIS Kanji) for QR Codes.
 ///
-/// Mirrors the character-set state machine and segment merger of `kennytm/qrcode-rust/src/optimize.rs`.
+/// Mirrors the character-set state machine and segment merger of `kennytm/qrcode-rust/src/optimize.rs`,
+/// using a 256-byte O(1) lookup table for branch-free byte classification.
 namespace qrcode
 
 /// A contiguous slice `[begin..end)` of input bytes committed to a QR encoding mode.
@@ -15,10 +16,12 @@ pub struct Segment {
 }
 
 /// Total encoded bit length of `seg` (mode indicator + character count + payload) in `version`.
+@inline
+@overflow(wrap)
 pub fn Segment.encoded_len(seg: Segment, version: Version) -> u64 {
     let byte_size: u64 = seg.end - seg.begin
     let chars_count: u64 = match seg.mode {
-        .Kanji => byte_size / 2u64,
+        .Kanji => byte_size >> 1u64,
         _ => byte_size,
     }
     version.mode_bits_count()
@@ -26,52 +29,46 @@ pub fn Segment.encoded_len(seg: Segment, version: Version) -> u64 {
         + seg.mode.data_bits_count(chars_count)
 }
 
-/// Exclusive character-set classification for the segmentation state machine (`0..=9`).
-priv fn excl_char_set(c: u8) -> u64 {
-    if c == 0x20u8 || c == 0x24u8 || c == 0x25u8 || c == 0x2au8 || c == 0x2bu8
-        || (c >= 0x2du8 && c <= 0x2fu8) || c == 0x3au8
-    {
-        1u64 // Symbol
-    } else if c >= 0x30u8 && c <= 0x39u8 {
-        2u64 // Numeric
-    } else if c >= 0x41u8 && c <= 0x5au8 {
-        3u64 // Alpha
-    } else if c >= 0x81u8 && c <= 0x9fu8 {
-        4u64 // KanjiHi1
-    } else if c >= 0xe0u8 && c <= 0xeau8 {
-        5u64 // KanjiHi2
-    } else if c == 0xebu8 {
-        6u64 // KanjiHi3
-    } else if c == 0x40u8 || (c >= 0x5bu8 && c <= 0x7eu8) || c == 0x80u8
-        || (c >= 0xa0u8 && c <= 0xbfu8)
-    {
-        7u64 // KanjiLo1
-    } else if (c >= 0xc0u8 && c <= 0xdfu8) || (c >= 0xecu8 && c <= 0xfcu8) {
-        8u64 // KanjiLo2
-    } else {
-        9u64 // Byte
-    }
-}
+/// 256-byte lookup table mapping every byte `0..=255` to its exclusive character-set class (`1..=9`):
+/// 1=Symbol, 2=Numeric, 3=Alpha, 4=KanjiHi1, 5=KanjiHi2, 6=KanjiHi3, 7=KanjiLo1, 8=KanjiLo2, 9=Byte.
+priv const EXCL_CHAR_SET: [u8; 256] = [
+    9u8, 9u8, 9u8, 9u8, 9u8, 9u8, 9u8, 9u8, 9u8, 9u8, 9u8, 9u8, 9u8, 9u8, 9u8, 9u8,
+    9u8, 9u8, 9u8, 9u8, 9u8, 9u8, 9u8, 9u8, 9u8, 9u8, 9u8, 9u8, 9u8, 9u8, 9u8, 9u8,
+    1u8, 9u8, 9u8, 9u8, 1u8, 1u8, 9u8, 9u8, 9u8, 9u8, 1u8, 1u8, 9u8, 1u8, 1u8, 1u8,
+    2u8, 2u8, 2u8, 2u8, 2u8, 2u8, 2u8, 2u8, 2u8, 2u8, 1u8, 9u8, 9u8, 9u8, 9u8, 9u8,
+    7u8, 3u8, 3u8, 3u8, 3u8, 3u8, 3u8, 3u8, 3u8, 3u8, 3u8, 3u8, 3u8, 3u8, 3u8, 3u8,
+    3u8, 3u8, 3u8, 3u8, 3u8, 3u8, 3u8, 3u8, 3u8, 3u8, 3u8, 7u8, 7u8, 7u8, 7u8, 7u8,
+    7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8,
+    7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 9u8,
+    7u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8,
+    4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8,
+    7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8,
+    7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8,
+    8u8, 8u8, 8u8, 8u8, 8u8, 8u8, 8u8, 8u8, 8u8, 8u8, 8u8, 8u8, 8u8, 8u8, 8u8, 8u8,
+    8u8, 8u8, 8u8, 8u8, 8u8, 8u8, 8u8, 8u8, 8u8, 8u8, 8u8, 8u8, 8u8, 8u8, 8u8, 8u8,
+    5u8, 5u8, 5u8, 5u8, 5u8, 5u8, 5u8, 5u8, 5u8, 5u8, 5u8, 6u8, 8u8, 8u8, 8u8, 8u8,
+    8u8, 8u8, 8u8, 8u8, 8u8, 8u8, 8u8, 8u8, 8u8, 8u8, 8u8, 8u8, 8u8, 9u8, 9u8, 9u8,
+]
 
 // State constants (multiples of 10):
 // 0 = Init, 10 = Numeric, 20 = Alpha, 30 = Byte, 40 = KanjiHi12, 50 = KanjiHi3, 60 = Kanji
 // Action constants:
 // 0 = Idle, 1 = Numeric, 2 = Alpha, 3 = Byte, 4 = Kanji, 5 = KanjiAndSingleByte
-priv const NEXT_STATE: [u64; 70] = [
+priv const NEXT_STATE: [u8; 70] = [
     // Init (0)
-    0u64, 20u64, 10u64, 20u64, 40u64, 40u64, 50u64, 30u64, 30u64, 30u64,
+    0u8, 20u8, 10u8, 20u8, 40u8, 40u8, 50u8, 30u8, 30u8, 30u8,
     // Numeric (10)
-    0u64, 20u64, 10u64, 20u64, 40u64, 40u64, 50u64, 30u64, 30u64, 30u64,
+    0u8, 20u8, 10u8, 20u8, 40u8, 40u8, 50u8, 30u8, 30u8, 30u8,
     // Alpha (20)
-    0u64, 20u64, 10u64, 20u64, 40u64, 40u64, 50u64, 30u64, 30u64, 30u64,
+    0u8, 20u8, 10u8, 20u8, 40u8, 40u8, 50u8, 30u8, 30u8, 30u8,
     // Byte (30)
-    0u64, 20u64, 10u64, 20u64, 40u64, 40u64, 50u64, 30u64, 30u64, 30u64,
+    0u8, 20u8, 10u8, 20u8, 40u8, 40u8, 50u8, 30u8, 30u8, 30u8,
     // KanjiHi12 (40)
-    0u64, 20u64, 10u64, 60u64, 60u64, 60u64, 60u64, 60u64, 60u64, 30u64,
+    0u8, 20u8, 10u8, 60u8, 60u8, 60u8, 60u8, 60u8, 60u8, 30u8,
     // KanjiHi3 (50)
-    0u64, 20u64, 10u64, 60u64, 60u64, 40u64, 50u64, 60u64, 30u64, 30u64,
+    0u8, 20u8, 10u8, 60u8, 60u8, 40u8, 50u8, 60u8, 30u8, 30u8,
     // Kanji (60)
-    0u64, 20u64, 10u64, 20u64, 40u64, 40u64, 50u64, 30u64, 30u64, 30u64,
+    0u8, 20u8, 10u8, 20u8, 40u8, 40u8, 50u8, 30u8, 30u8, 30u8,
 ]
 
 priv const TRANSITION_ACTION: [u8; 70] = [
@@ -92,43 +89,63 @@ priv const TRANSITION_ACTION: [u8; 70] = [
 ]
 
 /// Parse raw input bytes into minimal exclusive-mode segments (before optimization).
+@overflow(wrap)
 pub fn parse_segments(data: [u8]) -> Vec<Segment> {
-    let out: Vec<Segment> = []
     let n: u64 = data.len()
+    if n == 0u64 {
+        return []
+    }
+    let out: Vec<Segment> = Vec.with_capacity(8u64)
     let state: u64 = 0u64
     let begin: u64 = 0u64
 
-    for i in 0u64..=n {
-        let ecs: u64 = if i < n { excl_char_set(data[i]) } else { 0u64 }
+    let i: u64 = 0u64
+    while i < n {
+        let ecs: u64 = EXCL_CHAR_SET[data[i].to_u64()].to_u64()
         let idx: u64 = state + ecs
-        state = NEXT_STATE[idx]
+        state = NEXT_STATE[idx].to_u64()
         let action: u8 = TRANSITION_ACTION[idx]
 
-        if action == 0u8 {
-            continue
-        } else if action == 1u8 {
-            out.push(Segment { mode: .Numeric, begin, end: i })
-            begin = i
-        } else if action == 2u8 {
-            out.push(Segment { mode: .Alphanumeric, begin, end: i })
-            begin = i
-        } else if action == 3u8 {
-            out.push(Segment { mode: .Byte, begin, end: i })
-            begin = i
-        } else if action == 4u8 {
-            out.push(Segment { mode: .Kanji, begin, end: i })
-            begin = i
-        } else {
-            // KanjiAndSingleByte
-            let next_begin: u64 = i - 1u64
-            if begin == next_begin {
+        if action != 0u8 {
+            if action == 1u8 {
+                out.push(Segment { mode: .Numeric, begin, end: i })
+            } else if action == 2u8 {
+                out.push(Segment { mode: .Alphanumeric, begin, end: i })
+            } else if action == 3u8 {
                 out.push(Segment { mode: .Byte, begin, end: i })
-                begin = i
+            } else if action == 4u8 {
+                out.push(Segment { mode: .Kanji, begin, end: i })
             } else {
-                out.push(Segment { mode: .Kanji, begin, end: next_begin })
-                out.push(Segment { mode: .Byte, begin: next_begin, end: i })
-                begin = i
+                // KanjiAndSingleByte
+                let next_begin: u64 = i - 1u64
+                if begin == next_begin {
+                    out.push(Segment { mode: .Byte, begin, end: i })
+                } else {
+                    out.push(Segment { mode: .Kanji, begin, end: next_begin })
+                    out.push(Segment { mode: .Byte, begin: next_begin, end: i })
+                }
             }
+            begin = i
+        }
+        i += 1u64
+    }
+    // End-of-input flush (`ecs = 0`)
+    let end_action: u8 = TRANSITION_ACTION[state]
+    if end_action == 1u8 {
+        out.push(Segment { mode: .Numeric, begin, end: n })
+    } else if end_action == 2u8 {
+        out.push(Segment { mode: .Alphanumeric, begin, end: n })
+    } else if end_action == 3u8 {
+        out.push(Segment { mode: .Byte, begin, end: n })
+    } else if end_action == 4u8 {
+        out.push(Segment { mode: .Kanji, begin, end: n })
+    } else if end_action == 5u8 {
+        let next_begin: u64 = n - 1u64
+        if begin == next_begin {
+            out.push(Segment { mode: .Byte, begin, end: n })
+        } else {
+            out.push(Segment { mode: .Kanji, begin, end: next_begin })
+            out.push(Segment { mode: .Byte, begin: next_begin, end: n })
         }
     }
     out
@@ -136,15 +153,18 @@ pub fn parse_segments(data: [u8]) -> Vec<Segment> {
 
 /// Optimize a sequence of segments for `version` by greedily merging adjacent segments
 /// whenever the merged segment is at least as compact as keeping them separate.
+@overflow(wrap)
 pub fn optimize_segments(segments: [Segment], version: Version) -> Vec<Segment> {
-    if segments.len() == 0u64 {
+    let sn: u64 = segments.len()
+    if sn == 0u64 {
         return []
     }
-    let out: Vec<Segment> = []
-    let cur: Segment = segments[0]
+    let out: Vec<Segment> = Vec.with_capacity(sn)
+    let cur: Segment = segments[0u64]
     let cur_size: u64 = cur.encoded_len(version)
 
-    for i in 1u64..segments.len() {
+    let i: u64 = 1u64
+    while i < sn {
         let seg: Segment = segments[i]
         let seg_size: u64 = seg.encoded_len(version)
         let merged: Segment = Segment {
@@ -161,16 +181,20 @@ pub fn optimize_segments(segments: [Segment], version: Version) -> Vec<Segment> 
             cur = seg
             cur_size = seg_size
         }
+        i += 1u64
     }
     out.push(cur)
     out
 }
 
 /// Total encoded bit length across all segments in `version`.
+@overflow(wrap)
 pub fn total_encoded_len(segments: [Segment], version: Version) -> u64 {
     let total: u64 = 0u64
-    for seg in segments {
-        total += seg.encoded_len(version)
+    let i: u64 = 0u64
+    while i < segments.len() {
+        total += segments[i].encoded_len(version)
+        i += 1u64
     }
     total
 }

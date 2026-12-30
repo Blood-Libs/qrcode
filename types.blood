@@ -40,6 +40,7 @@ pub enum Color {
 }
 
 /// True iff the module color is `Color.Dark`.
+@inline
 pub fn Color.is_dark(c: Color) -> bool {
     match c {
         .Dark => true,
@@ -48,6 +49,7 @@ pub fn Color.is_dark(c: Color) -> bool {
 }
 
 /// Invert `Color.Light` <-> `Color.Dark`.
+@inline
 pub fn Color.invert(c: Color) -> Color {
     match c {
         .Light => .Dark,
@@ -77,6 +79,7 @@ pub enum EcLevel {
 }
 
 /// Table column index for `EcLevel` (`L=0, M=1, Q=2, H=3`).
+@inline
 pub fn EcLevel.index(level: EcLevel) -> u64 {
     match level {
         .L => 0u64,
@@ -87,6 +90,7 @@ pub fn EcLevel.index(level: EcLevel) -> u64 {
 }
 
 /// 2-bit format indicator value for Normal QR codes (`L=01, M=00, Q=11, H=10`).
+@inline
 pub fn EcLevel.format_bits(level: EcLevel) -> u16 {
     match level {
         .L => 1u16,
@@ -149,6 +153,8 @@ pub fn Version.is_valid(v: Version) -> bool {
 }
 
 /// Side length in modules (`v * 4 + 17` for Normal, `v * 2 + 9` for Micro).
+@inline
+@overflow(wrap)
 pub fn Version.width(v: Version) -> u64 {
     match v {
         .Normal(n) => n.to_u64() * 4u64 + 17u64,
@@ -157,6 +163,7 @@ pub fn Version.width(v: Version) -> u64 {
 }
 
 /// Number of bits used for the mode indicator in this version.
+@inline
 pub fn Version.mode_bits_count(v: Version) -> u64 {
     match v {
         .Normal(_) => 4u64,
@@ -165,6 +172,7 @@ pub fn Version.mode_bits_count(v: Version) -> u64 {
 }
 
 /// Row index `0..44` into the ISO/IEC 18004 capacity/EC tables (`0..40` Normal, `40..44` Micro).
+@inline
 pub fn Version.table_row(v: Version) -> u64 fails { QrError } {
     match v {
         .Normal(n) => {
@@ -196,6 +204,7 @@ pub enum Mode {
 }
 
 /// Number of bits in the character count indicator for `(mode, version)`.
+@inline
 pub fn Mode.length_bits_count(m: Mode, version: Version) -> u64 {
     match version {
         .Micro(a) => {
@@ -236,17 +245,20 @@ pub fn Mode.length_bits_count(m: Mode, version: Version) -> u64 {
 
 /// Number of payload bits required to encode `raw_data_len` characters in mode `m`.
 /// For `Mode.Kanji`, `raw_data_len` is the number of 2-byte Kanji characters.
+@inline
+@overflow(wrap)
 pub fn Mode.data_bits_count(m: Mode, raw_data_len: u64) -> u64 {
     match m {
         .Numeric => (raw_data_len * 10u64 + 2u64) / 3u64,
-        .Alphanumeric => (raw_data_len * 11u64 + 1u64) / 2u64,
-        .Byte => raw_data_len * 8u64,
+        .Alphanumeric => (raw_data_len * 11u64 + 1u64) >> 1u64,
+        .Byte => raw_data_len << 3u64,
         .Kanji => raw_data_len * 13u64,
     }
 }
 
 /// Lowest common superset mode covering both `a` and `b`.
 /// `Numeric < Alphanumeric < Byte`, `Kanji < Byte`, and `Numeric/Alphanumeric` with `Kanji` -> `Byte`.
+@inline
 pub fn Mode.max_mode(a: Mode, b: Mode) -> Mode {
     if a == b {
         return a
@@ -295,6 +307,7 @@ pub enum MaskPattern {
 }
 
 /// Numeric mask pattern ID `0..=7` for Normal QR Codes.
+@inline
 pub fn MaskPattern.id(p: MaskPattern) -> u8 {
     match p {
         .Checkerboard => 0u8,
@@ -324,15 +337,17 @@ pub fn MaskPattern.from_id(id: u8) -> Option<MaskPattern> {
 }
 
 /// Evaluate the ISO/IEC 18004 mask condition at column `x`, row `y`.
+@inline
+@overflow(wrap)
 pub fn MaskPattern.should_invert(p: MaskPattern, x: u64, y: u64) -> bool {
     match p {
-        .Checkerboard => (x + y) % 2u64 == 0u64,
-        .HorizontalLines => y % 2u64 == 0u64,
-        .VerticalLines => x % 3u64 == 0u64,
-        .DiagonalLines => (x + y) % 3u64 == 0u64,
-        .LargeCheckerboard => ((y / 2u64) + (x / 3u64)) % 2u64 == 0u64,
-        .Fields => (x * y) % 2u64 + (x * y) % 3u64 == 0u64,
-        .Diamonds => ((x * y) % 2u64 + (x * y) % 3u64) % 2u64 == 0u64,
-        .Meadow => ((x + y) % 2u64 + (x * y) % 3u64) % 2u64 == 0u64,
+        .Checkerboard => ((x + y) & 1u64) == 0u64,
+        .HorizontalLines => (y & 1u64) == 0u64,
+        .VerticalLines => (x % 3u64) == 0u64,
+        .DiagonalLines => ((x + y) % 3u64) == 0u64,
+        .LargeCheckerboard => (((y >> 1u64) + (x / 3u64)) & 1u64) == 0u64,
+        .Fields => ((x * y) % 6u64) == 0u64,
+        .Diamonds => ((((x * y) & 1u64) + ((x * y) % 3u64)) & 1u64) == 0u64,
+        .Meadow => ((((x + y) & 1u64) + ((x * y) % 3u64)) & 1u64) == 0u64,
     }
 }

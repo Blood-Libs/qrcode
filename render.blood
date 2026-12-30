@@ -44,7 +44,8 @@ pub fn SvgOptions.for_version(version: Version) -> SvgOptions {
 }
 
 /// Render a row-major `Color` matrix of side `width` into an SVG document using `std.text.Builder`
-/// with single-buffer pre-allocation (zero per-pixel allocations).
+/// with single-buffer pre-allocation and pre-formatted row/module suffixes (zero per-pixel allocations).
+@overflow(wrap)
 pub fn render_svg(colors: [Color], width: u64, opts: SvgOptions) -> str {
     let ms: u64 = if opts.module_size == 0u64 { 1u64 } else { opts.module_size }
     let qz: u64 = opts.quiet_zone
@@ -55,7 +56,11 @@ pub fn render_svg(colors: [Color], width: u64, opts: SvgOptions) -> str {
     let bg: str = if opts.invert { opts.dark_color } else { opts.light_color }
 
     // Pre-size builder generously so the inner loop performs zero reallocations.
-    let est_cap: u64 = 256u64 + width * width * 12u64
+    let est_cap: u64 = match opts.path_mode {
+        .CompactPath => 256u64 + width * width * 8u64,
+        .ModulePath => 256u64 + width * width * 12u64,
+        .Rects => 256u64 + width * width * 16u64,
+    }
     let b: std.text.Builder = std.text.Builder.with_capacity(est_cap)
 
     if opts.include_xml_header {
@@ -79,12 +84,15 @@ pub fn render_svg(colors: [Color], width: u64, opts: SvgOptions) -> str {
 
     match opts.path_mode {
         .CompactPath => {
+            let v_ms_h: str = "v${ms}h-"
             b.push_str("<path fill=\"")
             b.push_str(fg)
             b.push_str("\" d=\"")
-            for y in 0u64..width {
+            let y: u64 = 0u64
+            while y < width {
                 let row_base: u64 = y * width
                 let py: u64 = (y + qz) * ms
+                let row_mid: str = " ${py}h"
                 let x: u64 = 0u64
                 while x < width {
                     if !colors[row_base + x].is_dark() {
@@ -92,6 +100,7 @@ pub fn render_svg(colors: [Color], width: u64, opts: SvgOptions) -> str {
                         continue
                     }
                     let run_start: u64 = x
+                    x += 1u64
                     while x < width && colors[row_base + x].is_dark() {
                         x += 1u64
                     }
@@ -99,52 +108,50 @@ pub fn render_svg(colors: [Color], width: u64, opts: SvgOptions) -> str {
                     let px_x: u64 = (run_start + qz) * ms
                     b.push_byte('M')
                     b.push_u64(px_x)
-                    b.push_byte(' ')
-                    b.push_u64(py)
-                    b.push_byte('h')
+                    b.push_str(row_mid)
                     b.push_u64(run_w)
-                    b.push_byte('v')
-                    b.push_u64(ms)
-                    b.push_str("h-")
+                    b.push_str(v_ms_h)
                     b.push_u64(run_w)
                     b.push_byte('z')
                 }
+                y += 1u64
             }
             b.push_str("\"/></svg>")
         }
         .ModulePath => {
+            let mod_tail: str = "h${ms}v${ms}h-${ms}z"
             b.push_str("<path fill=\"")
             b.push_str(fg)
             b.push_str("\" d=\"")
-            for y in 0u64..width {
+            let y: u64 = 0u64
+            while y < width {
                 let row_base: u64 = y * width
                 let py: u64 = (y + qz) * ms
-                for x in 0u64..width {
+                let row_tail: str = " ${py}${mod_tail}"
+                let x: u64 = 0u64
+                while x < width {
                     if colors[row_base + x].is_dark() {
                         let px_x: u64 = (x + qz) * ms
                         b.push_byte('M')
                         b.push_u64(px_x)
-                        b.push_byte(' ')
-                        b.push_u64(py)
-                        b.push_byte('h')
-                        b.push_u64(ms)
-                        b.push_byte('v')
-                        b.push_u64(ms)
-                        b.push_str("h-")
-                        b.push_u64(ms)
-                        b.push_byte('z')
+                        b.push_str(row_tail)
                     }
+                    x += 1u64
                 }
+                y += 1u64
             }
             b.push_str("\"/></svg>")
         }
         .Rects => {
+            let rect_tail: str = "\" height=\"${ms}\"/>"
             b.push_str("<g fill=\"")
             b.push_str(fg)
             b.push_str("\">")
-            for y in 0u64..width {
+            let y: u64 = 0u64
+            while y < width {
                 let row_base: u64 = y * width
                 let py: u64 = (y + qz) * ms
+                let row_mid: str = "\" y=\"${py}\" width=\""
                 let x: u64 = 0u64
                 while x < width {
                     if !colors[row_base + x].is_dark() {
@@ -152,6 +159,7 @@ pub fn render_svg(colors: [Color], width: u64, opts: SvgOptions) -> str {
                         continue
                     }
                     let run_start: u64 = x
+                    x += 1u64
                     while x < width && colors[row_base + x].is_dark() {
                         x += 1u64
                     }
@@ -159,14 +167,11 @@ pub fn render_svg(colors: [Color], width: u64, opts: SvgOptions) -> str {
                     let px_x: u64 = (run_start + qz) * ms
                     b.push_str("<rect x=\"")
                     b.push_u64(px_x)
-                    b.push_str("\" y=\"")
-                    b.push_u64(py)
-                    b.push_str("\" width=\"")
+                    b.push_str(row_mid)
                     b.push_u64(run_w)
-                    b.push_str("\" height=\"")
-                    b.push_u64(ms)
-                    b.push_str("\"/>")
+                    b.push_str(rect_tail)
                 }
+                y += 1u64
             }
             b.push_str("</g></svg>")
         }

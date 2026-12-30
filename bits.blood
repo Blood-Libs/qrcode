@@ -2,6 +2,27 @@
 /// with automatic minimum-version selection across Normal versions 1..=40.
 namespace qrcode
 
+/// 256-byte lookup table mapping ASCII bytes to ISO/IEC 18004 Table 5 Alphanumeric values
+/// (`0..=44`), with `255` (`0xff`) for invalid bytes.
+priv const ALPHANUMERIC_LUT: [u8; 256] = [
+    255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+    255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+    36u8, 255u8, 255u8, 255u8, 37u8, 38u8, 255u8, 255u8, 255u8, 255u8, 39u8, 40u8, 255u8, 41u8, 42u8, 43u8,
+    0u8, 1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 44u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+    255u8, 10u8, 11u8, 12u8, 13u8, 14u8, 15u8, 16u8, 17u8, 18u8, 19u8, 20u8, 21u8, 22u8, 23u8, 24u8,
+    25u8, 26u8, 27u8, 28u8, 29u8, 30u8, 31u8, 32u8, 33u8, 34u8, 35u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+    255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+    255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+    255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+    255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+    255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+    255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+    255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+    255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+    255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+    255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+]
+
 /// Bit buffer accumulating mode indicators, character counts, payload bits, terminator, and padding.
 @derive(Eq)
 pub struct Bits {
@@ -11,52 +32,64 @@ pub struct Bits {
 }
 
 /// Construct an empty `Bits` buffer targeting `version`.
+@inline
 pub fn Bits.new(version: Version) -> Bits {
     Bits { data: [], bit_offset: 0u64, version }
 }
 
 /// Target QR Code version of this bit buffer.
+@inline
 pub fn Bits.version(b: Bits) -> Version {
     b.version
 }
 
 /// Total number of bits currently pushed into `b`.
+@inline
+@overflow(wrap)
 pub fn Bits.len(b: Bits) -> u64 {
     if b.bit_offset == 0u64 {
-        b.data.len() * 8u64
+        b.data.len() << 3u64
     } else {
-        (b.data.len() - 1u64) * 8u64 + b.bit_offset
+        ((b.data.len() - 1u64) << 3u64) + b.bit_offset
     }
 }
 
 /// True iff zero bits have been pushed.
+@inline
 pub fn Bits.is_empty(b: Bits) -> bool {
     b.data.is_empty()
 }
 
 /// Maximum number of data bits permitted for `(b.version, ec_level)`.
+@inline
 pub fn Bits.max_len(b: Bits, ec_level: EcLevel) -> u64 fails { QrError } {
     data_bit_capacity(b.version, ec_level)?
 }
 
 /// Consume `b` and return its packed byte vector.
+@inline
 pub fn Bits.into_bytes(move b: Bits) -> Vec<u8> {
     b.data
 }
 
 /// Borrow the packed bytes currently stored in `b`.
+@inline
 pub fn Bits.as_bytes(b: Bits) -> [u8] {
     b.data.view_of()
 }
 
 /// Reserve capacity for at least `n` additional bits.
+@inline
+@overflow(wrap)
 priv fn Bits.reserve_bits(mut b: Bits, n: u64) {
-    let rem_in_byte: u64 = (8u64 - b.bit_offset) % 8u64
-    let extra_bytes: u64 = (n + rem_in_byte + 7u64) / 8u64
+    let rem_in_byte: u64 = (8u64 - b.bit_offset) & 7u64
+    let extra_bytes: u64 = (n + rem_in_byte + 7u64) >> 3u64
     b.data.reserve(extra_bytes)
 }
 
 /// Append an `n`-bit (`1..=16`) big-endian integer `number` to the bitstream.
+@inline
+@overflow(wrap)
 pub fn Bits.push_number(mut b: Bits, n: u64, number: u16) {
     if n == 0u64 {
         return
@@ -173,95 +206,98 @@ priv fn Bits.push_header(mut b: Bits, mode: Mode, raw_data_len: u64) fails { QrE
 }
 
 /// Encode decimal digits `'0'..'9'` in Numeric mode.
+@overflow(wrap)
 pub fn Bits.push_numeric_data(mut b: Bits, data: [u8]) fails { QrError } {
     let n: u64 = data.len()
-    for i in 0u64..n {
+    let i: u64 = 0u64
+    while i < n {
         let ch: u8 = data[i]
         if ch < 0x30u8 || ch > 0x39u8 {
             fail .InvalidCharacter
         }
+        i += 1u64
     }
     b.push_header(.Numeric, n)?
-    let i: u64 = 0u64
-    while i < n {
-        let chunk_len: u64 = if n - i >= 3u64 { 3u64 } else { n - i }
-        let number: u16 = 0u16
-        for k in 0u64..chunk_len {
-            let d: u16 = (data[i + k] - 0x30u8).to_u16()
-            number = number * 10u16 + d
-        }
-        b.push_number(chunk_len * 3u64 + 1u64, number)
-        i += chunk_len
+    i = 0u64
+    while i + 3u64 <= n {
+        let d0: u16 = (data[i] - 0x30u8).to_u16()
+        let d1: u16 = (data[i + 1u64] - 0x30u8).to_u16()
+        let d2: u16 = (data[i + 2u64] - 0x30u8).to_u16()
+        b.push_number(10u64, d0 * 100u16 + d1 * 10u16 + d2)
+        i += 3u64
     }
-}
-
-/// Convert a QR Alphanumeric byte to its ISO/IEC 18004 Table 5 base-45 value (`0..=44`).
-priv fn alphanumeric_value(ch: u8) -> Option<u16> {
-    if ch >= 0x30u8 && ch <= 0x39u8 {
-        .Some((ch - 0x30u8).to_u16())
-    } else if ch >= 0x41u8 && ch <= 0x5au8 {
-        .Some((ch - 0x41u8).to_u16() + 10u16)
-    } else if ch == 0x20u8 {
-        .Some(36u16)
-    } else if ch == 0x24u8 {
-        .Some(37u16)
-    } else if ch == 0x25u8 {
-        .Some(38u16)
-    } else if ch == 0x2au8 {
-        .Some(39u16)
-    } else if ch == 0x2bu8 {
-        .Some(40u16)
-    } else if ch == 0x2du8 {
-        .Some(41u16)
-    } else if ch == 0x2eu8 {
-        .Some(42u16)
-    } else if ch == 0x2fu8 {
-        .Some(43u16)
-    } else if ch == 0x3au8 {
-        .Some(44u16)
-    } else {
-        .None
+    let rem: u64 = n - i
+    if rem == 2u64 {
+        let d0: u16 = (data[i] - 0x30u8).to_u16()
+        let d1: u16 = (data[i + 1u64] - 0x30u8).to_u16()
+        b.push_number(7u64, d0 * 10u16 + d1)
+    } else if rem == 1u64 {
+        b.push_number(4u64, (data[i] - 0x30u8).to_u16())
     }
 }
 
 /// Encode uppercase ASCII alphanumerics and ` $%*+-./:` in Alphanumeric mode.
+@overflow(wrap)
 pub fn Bits.push_alphanumeric_data(mut b: Bits, data: [u8]) fails { QrError } {
     let n: u64 = data.len()
-    for i in 0u64..n {
-        if alphanumeric_value(data[i]) is .None {
-            fail .InvalidCharacter
-        }
-    }
-    b.push_header(.Alphanumeric, n)?
     let i: u64 = 0u64
     while i < n {
-        let chunk_len: u64 = if n - i >= 2u64 { 2u64 } else { 1u64 }
-        let number: u16 = 0u16
-        for k in 0u64..chunk_len {
-            let v: u16 = alphanumeric_value(data[i + k]) ?? 0u16
-            number = number * 45u16 + v
+        if ALPHANUMERIC_LUT[data[i].to_u64()] == 255u8 {
+            fail .InvalidCharacter
         }
-        b.push_number(chunk_len * 5u64 + 1u64, number)
-        i += chunk_len
+        i += 1u64
+    }
+    b.push_header(.Alphanumeric, n)?
+    i = 0u64
+    while i + 2u64 <= n {
+        let v0: u16 = ALPHANUMERIC_LUT[data[i].to_u64()].to_u16()
+        let v1: u16 = ALPHANUMERIC_LUT[data[i + 1u64].to_u64()].to_u16()
+        b.push_number(11u64, v0 * 45u16 + v1)
+        i += 2u64
+    }
+    if i < n {
+        b.push_number(6u64, ALPHANUMERIC_LUT[data[i].to_u64()].to_u16())
     }
 }
 
 /// Encode arbitrary 8-bit binary data in Byte mode.
+/// Uses bulk `push_bytes` when byte-aligned and a tight unbranched shift loop when unaligned.
+@overflow(wrap)
 pub fn Bits.push_byte_data(mut b: Bits, data: [u8]) fails { QrError } {
     let n: u64 = data.len()
     b.push_header(.Byte, n)?
-    for i in 0u64..n {
-        b.push_number(8u64, data[i].to_u16())
+    if n == 0u64 {
+        return
     }
+    let off: u64 = b.bit_offset
+    if off == 0u64 {
+        b.data.push_bytes(data)
+        return
+    }
+    let rshift: u8 = off.to_u8()
+    let lshift: u8 = (8u64 - off).to_u8()
+    let last_idx: u64 = b.data.len() - 1u64
+    let carry: u8 = b.data[last_idx]
+    b.data[last_idx] = carry | (data[0u64] >> rshift)
+    let prev: u8 = data[0u64] << lshift
+    let i: u64 = 1u64
+    while i < n {
+        let cur: u8 = data[i]
+        b.data.push(prev | (cur >> rshift))
+        prev = cur << lshift
+        i += 1u64
+    }
+    b.data.push(prev)
 }
 
 /// Encode Shift-JIS double-byte characters in Kanji mode.
+@overflow(wrap)
 pub fn Bits.push_kanji_data(mut b: Bits, data: [u8]) fails { QrError } {
     let n: u64 = data.len()
     if (n & 1u64) != 0u64 {
         fail .InvalidCharacter
     }
-    b.push_header(.Kanji, n / 2u64)?
+    b.push_header(.Kanji, n >> 1u64)?
     let i: u64 = 0u64
     while i < n {
         let hi: u16 = data[i].to_u16()
@@ -301,6 +337,7 @@ pub fn Bits.push_optimal_data(mut b: Bits, data: [u8]) fails { QrError } {
 }
 
 /// Append the terminator bits, byte alignment, and ISO `0xEC`/`0x11` pad codewords up to capacity.
+@overflow(wrap)
 pub fn Bits.push_terminator(mut b: Bits, ec_level: EcLevel) fails { QrError } {
     let max_term: u64 = match b.version {
         .Micro(a) => a.to_u64() * 2u64 + 1u64,
@@ -320,7 +357,10 @@ pub fn Bits.push_terminator(mut b: Bits, ec_level: EcLevel) fails { QrError } {
 
     if b.len() < data_len {
         b.bit_offset = 0u64
-        let data_bytes_len: u64 = data_len / 8u64
+        let data_bytes_len: u64 = data_len >> 3u64
+        if data_bytes_len > b.data.len() {
+            b.data.reserve(data_bytes_len - b.data.len() + 1u64)
+        }
         let pad_idx: u64 = 0u64
         while b.data.len() < data_bytes_len {
             let pad_byte: u8 = if (pad_idx & 1u64) == 0u64 { 0xecu8 } else { 0x11u8 }
@@ -336,14 +376,24 @@ pub fn Bits.push_terminator(mut b: Bits, ec_level: EcLevel) fails { QrError } {
 }
 
 /// Find the smallest Normal QR version (`1..=40`) whose capacity at `ec_level` is `>= bit_length`.
+@overflow(wrap)
 pub fn find_min_version(bit_length: u64, ec_level: EcLevel) -> Version {
     let col: u64 = ec_level.index()
-    for row in 0u64..40u64 {
-        if DATA_BIT_CAPACITIES[row][col] >= bit_length {
-            return .Normal((row + 1u64).to_u8())
+    let lo: u64 = 0u64
+    let hi: u64 = 40u64
+    while lo < hi {
+        let mid: u64 = lo + ((hi - lo) >> 1u64)
+        if DATA_BIT_CAPACITIES[mid][col] < bit_length {
+            lo = mid + 1u64
+        } else {
+            hi = mid
         }
     }
-    .Normal(40u8)
+    if lo < 40u64 {
+        .Normal((lo + 1u64).to_u8())
+    } else {
+        .Normal(40u8)
+    }
 }
 
 /// Automatically select the smallest Normal QR version (`1..=40`) that fits `data` at `ec_level`,
@@ -358,8 +408,9 @@ pub fn encode_auto(data: [u8], ec_level: EcLevel) -> Bits fails { QrError } {
         let cap: u64 = data_bit_capacity(probe, ec_level)?
         if total_bits <= cap {
             let min_ver: Version = find_min_version(total_bits, ec_level)
+            let target_cap: u64 = data_bit_capacity(min_ver, ec_level)?
             let bits: Bits = Bits.new(min_ver)
-            bits.reserve_bits(total_bits)
+            bits.reserve_bits(target_cap)
             bits.push_segments(data, opt_segs.view_of())?
             bits.push_terminator(ec_level)?
             return bits
