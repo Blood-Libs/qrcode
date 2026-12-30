@@ -1,0 +1,369 @@
+/// Bitstream packer for ISO/IEC 18004 QR Codes (Numeric, Alphanumeric, Byte, Kanji, ECI, FNC1)
+/// with automatic minimum-version selection across Normal versions 1..=40.
+namespace qrcode
+
+/// Bit buffer accumulating mode indicators, character counts, payload bits, terminator, and padding.
+@derive(Eq)
+pub struct Bits {
+    priv data: Vec<u8>,
+    priv bit_offset: u64,
+    priv version: Version,
+}
+
+/// Construct an empty `Bits` buffer targeting `version`.
+pub fn Bits.new(version: Version) -> Bits {
+    Bits { data: [], bit_offset: 0u64, version }
+}
+
+/// Target QR Code version of this bit buffer.
+pub fn Bits.version(b: Bits) -> Version {
+    b.version
+}
+
+/// Total number of bits currently pushed into `b`.
+pub fn Bits.len(b: Bits) -> u64 {
+    if b.bit_offset == 0u64 {
+        b.data.len() * 8u64
+    } else {
+        (b.data.len() - 1u64) * 8u64 + b.bit_offset
+    }
+}
+
+/// True iff zero bits have been pushed.
+pub fn Bits.is_empty(b: Bits) -> bool {
+    b.data.is_empty()
+}
+
+/// Maximum number of data bits permitted for `(b.version, ec_level)`.
+pub fn Bits.max_len(b: Bits, ec_level: EcLevel) -> u64 fails { QrError } {
+    data_bit_capacity(b.version, ec_level)?
+}
+
+/// Consume `b` and return its packed byte vector.
+pub fn Bits.into_bytes(move b: Bits) -> Vec<u8> {
+    b.data
+}
+
+/// Borrow the packed bytes currently stored in `b`.
+pub fn Bits.as_bytes(b: Bits) -> [u8] {
+    b.data.view_of()
+}
+
+/// Reserve capacity for at least `n` additional bits.
+priv fn Bits.reserve_bits(mut b: Bits, n: u64) {
+    let rem_in_byte: u64 = (8u64 - b.bit_offset) % 8u64
+    let extra_bytes: u64 = (n + rem_in_byte + 7u64) / 8u64
+    b.data.reserve(extra_bytes)
+}
+
+/// Append an `n`-bit (`1..=16`) big-endian integer `number` to the bitstream.
+pub fn Bits.push_number(mut b: Bits, n: u64, number: u16) {
+    if n == 0u64 {
+        return
+    }
+    let total: u64 = b.bit_offset + n
+    let num: u32 = number.to_u32()
+
+    if b.bit_offset == 0u64 {
+        if total <= 8u64 {
+            let sh: u32 = (8u64 - total).to_u32()
+            b.data.push(((num << sh) & 0xffu32).to_u8())
+        } else {
+            let sh1: u32 = (total - 8u64).to_u32()
+            let sh2: u32 = (16u64 - total).to_u32()
+            b.data.push(((num >> sh1) & 0xffu32).to_u8())
+            b.data.push(((num << sh2) & 0xffu32).to_u8())
+        }
+    } else {
+        let last: u64 = b.data.len() - 1u64
+        if total <= 8u64 {
+            let sh: u32 = (8u64 - total).to_u32()
+            b.data[last] = b.data[last] | ((num << sh) & 0xffu32).to_u8()
+        } else if total <= 16u64 {
+            let sh1: u32 = (total - 8u64).to_u32()
+            let sh2: u32 = (16u64 - total).to_u32()
+            b.data[last] = b.data[last] | ((num >> sh1) & 0xffu32).to_u8()
+            b.data.push(((num << sh2) & 0xffu32).to_u8())
+        } else {
+            let sh1: u32 = (total - 8u64).to_u32()
+            let sh2: u32 = (total - 16u64).to_u32()
+            let sh3: u32 = (24u64 - total).to_u32()
+            b.data[last] = b.data[last] | ((num >> sh1) & 0xffu32).to_u8()
+            b.data.push(((num >> sh2) & 0xffu32).to_u8())
+            b.data.push(((num << sh3) & 0xffu32).to_u8())
+        }
+    }
+    b.bit_offset = total & 7u64
+}
+
+/// Push an `n`-bit number, failing with `QrError.DataTooLong` if `number >= 2^n`.
+priv fn Bits.push_number_checked(mut b: Bits, n: u64, number: u64) fails { QrError } {
+    if n > 16u64 {
+        fail .DataTooLong
+    }
+    let limit: u64 = 1u64 << n
+    if number >= limit {
+        fail .DataTooLong
+    }
+    b.push_number(n, number.to_u16())
+}
+
+/// Push a mode indicator (Normal QR 4 bits, Micro QR `version - 1` bits).
+pub fn Bits.push_mode_indicator(mut b: Bits, mode: ExtendedMode) fails { QrError } {
+    let number: u64 = match (b.version, mode) {
+        (.Micro(1u8), .Data(.Numeric)) => return,
+        (.Micro(_), .Data(.Numeric)) => 0u64,
+        (.Micro(_), .Data(.Alphanumeric)) => 1u64,
+        (.Micro(_), .Data(.Byte)) => 2u64,
+        (.Micro(_), .Data(.Kanji)) => 3u64,
+        (.Micro(_), _) => fail .UnsupportedCharacterSet,
+        (.Normal(_), .Data(.Numeric)) => 1u64,
+        (.Normal(_), .Data(.Alphanumeric)) => 2u64,
+        (.Normal(_), .Data(.Byte)) => 4u64,
+        (.Normal(_), .Data(.Kanji)) => 8u64,
+        (.Normal(_), .Eci) => 7u64,
+        (.Normal(_), .Fnc1First) => 5u64,
+        (.Normal(_), .Fnc1Second) => 9u64,
+        (.Normal(_), .StructuredAppend) => 3u64,
+    }
+    let width_bits: u64 = b.version.mode_bits_count()
+    let limit: u64 = 1u64 << width_bits
+    if number >= limit {
+        fail .UnsupportedCharacterSet
+    }
+    b.push_number(width_bits, number.to_u16())
+}
+
+/// Push an Extended Channel Interpretation (ECI) designator (`0..=999_999`, e.g. `26` for UTF-8).
+pub fn Bits.push_eci_designator(mut b: Bits, eci_designator: u32) fails { QrError } {
+    if eci_designator > 999_999u32 {
+        fail .InvalidEciDesignator
+    }
+    b.reserve_bits(12u64)
+    b.push_mode_indicator(.Eci)?
+    if eci_designator <= 127u32 {
+        b.push_number(8u64, eci_designator.to_u16())
+    } else if eci_designator <= 16_383u32 {
+        b.push_number(2u64, 2u16)
+        b.push_number(14u64, eci_designator.to_u16())
+    } else {
+        b.push_number(3u64, 6u16)
+        b.push_number(5u64, (eci_designator >> 16u32).to_u16())
+        b.push_number(16u64, (eci_designator & 0xffffu32).to_u16())
+    }
+}
+
+/// Push FNC1 in first position indicator (`0101`).
+pub fn Bits.push_fnc1_first_position(mut b: Bits) fails { QrError } {
+    b.push_mode_indicator(.Fnc1First)?
+}
+
+/// Push FNC1 in second position indicator (`1001`) followed by the 8-bit application indicator.
+pub fn Bits.push_fnc1_second_position(mut b: Bits, application_indicator: u8) fails { QrError } {
+    b.push_mode_indicator(.Fnc1Second)?
+    b.push_number(8u64, application_indicator.to_u16())
+}
+
+/// Push mode indicator + character count indicator for a data segment.
+priv fn Bits.push_header(mut b: Bits, mode: Mode, raw_data_len: u64) fails { QrError } {
+    let length_bits: u64 = mode.length_bits_count(b.version)
+    b.reserve_bits(length_bits + 4u64 + mode.data_bits_count(raw_data_len))
+    b.push_mode_indicator(.Data(mode))?
+    b.push_number_checked(length_bits, raw_data_len)?
+}
+
+/// Encode decimal digits `'0'..'9'` in Numeric mode.
+pub fn Bits.push_numeric_data(mut b: Bits, data: [u8]) fails { QrError } {
+    let n: u64 = data.len()
+    for i in 0u64..n {
+        let ch: u8 = data[i]
+        if ch < 0x30u8 || ch > 0x39u8 {
+            fail .InvalidCharacter
+        }
+    }
+    b.push_header(.Numeric, n)?
+    let i: u64 = 0u64
+    while i < n {
+        let chunk_len: u64 = if n - i >= 3u64 { 3u64 } else { n - i }
+        let number: u16 = 0u16
+        for k in 0u64..chunk_len {
+            let d: u16 = (data[i + k] - 0x30u8).to_u16()
+            number = number * 10u16 + d
+        }
+        b.push_number(chunk_len * 3u64 + 1u64, number)
+        i += chunk_len
+    }
+}
+
+/// Convert a QR Alphanumeric byte to its ISO/IEC 18004 Table 5 base-45 value (`0..=44`).
+priv fn alphanumeric_value(ch: u8) -> Option<u16> {
+    if ch >= 0x30u8 && ch <= 0x39u8 {
+        .Some((ch - 0x30u8).to_u16())
+    } else if ch >= 0x41u8 && ch <= 0x5au8 {
+        .Some((ch - 0x41u8).to_u16() + 10u16)
+    } else if ch == 0x20u8 {
+        .Some(36u16)
+    } else if ch == 0x24u8 {
+        .Some(37u16)
+    } else if ch == 0x25u8 {
+        .Some(38u16)
+    } else if ch == 0x2au8 {
+        .Some(39u16)
+    } else if ch == 0x2bu8 {
+        .Some(40u16)
+    } else if ch == 0x2du8 {
+        .Some(41u16)
+    } else if ch == 0x2eu8 {
+        .Some(42u16)
+    } else if ch == 0x2fu8 {
+        .Some(43u16)
+    } else if ch == 0x3au8 {
+        .Some(44u16)
+    } else {
+        .None
+    }
+}
+
+/// Encode uppercase ASCII alphanumerics and ` $%*+-./:` in Alphanumeric mode.
+pub fn Bits.push_alphanumeric_data(mut b: Bits, data: [u8]) fails { QrError } {
+    let n: u64 = data.len()
+    for i in 0u64..n {
+        if alphanumeric_value(data[i]) is .None {
+            fail .InvalidCharacter
+        }
+    }
+    b.push_header(.Alphanumeric, n)?
+    let i: u64 = 0u64
+    while i < n {
+        let chunk_len: u64 = if n - i >= 2u64 { 2u64 } else { 1u64 }
+        let number: u16 = 0u16
+        for k in 0u64..chunk_len {
+            let v: u16 = alphanumeric_value(data[i + k]) ?? 0u16
+            number = number * 45u16 + v
+        }
+        b.push_number(chunk_len * 5u64 + 1u64, number)
+        i += chunk_len
+    }
+}
+
+/// Encode arbitrary 8-bit binary data in Byte mode.
+pub fn Bits.push_byte_data(mut b: Bits, data: [u8]) fails { QrError } {
+    let n: u64 = data.len()
+    b.push_header(.Byte, n)?
+    for i in 0u64..n {
+        b.push_number(8u64, data[i].to_u16())
+    }
+}
+
+/// Encode Shift-JIS double-byte characters in Kanji mode.
+pub fn Bits.push_kanji_data(mut b: Bits, data: [u8]) fails { QrError } {
+    let n: u64 = data.len()
+    if (n & 1u64) != 0u64 {
+        fail .InvalidCharacter
+    }
+    b.push_header(.Kanji, n / 2u64)?
+    let i: u64 = 0u64
+    while i < n {
+        let hi: u16 = data[i].to_u16()
+        let lo: u16 = data[i + 1u64].to_u16()
+        let cp: u16 = (hi << 8u16) | lo
+        let adjusted: u16 = if cp >= 0x8140u16 && cp <= 0x9ffcu16 {
+            cp - 0x8140u16
+        } else if cp >= 0xe040u16 && cp <= 0xebbfu16 {
+            cp - 0xc140u16
+        } else {
+            fail .InvalidCharacter
+        }
+        let number: u16 = (adjusted >> 8u16) * 0xc0u16 + (adjusted & 0xffu16)
+        b.push_number(13u64, number)
+        i += 2u64
+    }
+}
+
+/// Push pre-computed `segments` indexing into `data`.
+pub fn Bits.push_segments(mut b: Bits, data: [u8], segments: [Segment]) fails { QrError } {
+    for seg in segments {
+        let slice: [u8] = data[seg.begin..seg.end]
+        match seg.mode {
+            .Numeric => b.push_numeric_data(slice)?,
+            .Alphanumeric => b.push_alphanumeric_data(slice)?,
+            .Byte => b.push_byte_data(slice)?,
+            .Kanji => b.push_kanji_data(slice)?,
+        }
+    }
+}
+
+/// Segment and optimize `data` for `b.version` and push all segments.
+pub fn Bits.push_optimal_data(mut b: Bits, data: [u8]) fails { QrError } {
+    let raw_segs: Vec<Segment> = parse_segments(data)
+    let opt_segs: Vec<Segment> = optimize_segments(raw_segs.view_of(), b.version)
+    b.push_segments(data, opt_segs.view_of())?
+}
+
+/// Append the terminator bits, byte alignment, and ISO `0xEC`/`0x11` pad codewords up to capacity.
+pub fn Bits.push_terminator(mut b: Bits, ec_level: EcLevel) fails { QrError } {
+    let max_term: u64 = match b.version {
+        .Micro(a) => a.to_u64() * 2u64 + 1u64,
+        .Normal(_) => 4u64,
+    }
+    let cur_len: u64 = b.len()
+    let data_len: u64 = b.max_len(ec_level)?
+    if cur_len > data_len {
+        fail .DataTooLong
+    }
+
+    let rem: u64 = data_len - cur_len
+    let term: u64 = if max_term < rem { max_term } else { rem }
+    if term > 0u64 {
+        b.push_number(term, 0u16)
+    }
+
+    if b.len() < data_len {
+        b.bit_offset = 0u64
+        let data_bytes_len: u64 = data_len / 8u64
+        let pad_idx: u64 = 0u64
+        while b.data.len() < data_bytes_len {
+            let pad_byte: u8 = if (pad_idx & 1u64) == 0u64 { 0xecu8 } else { 0x11u8 }
+            b.data.push(pad_byte)
+            pad_idx += 1u64
+        }
+    }
+
+    if b.len() < data_len {
+        // Half-byte remainder in Micro QR M1-L, M3-L, M3-M.
+        b.data.push(0u8)
+    }
+}
+
+/// Find the smallest Normal QR version (`1..=40`) whose capacity at `ec_level` is `>= bit_length`.
+pub fn find_min_version(bit_length: u64, ec_level: EcLevel) -> Version {
+    let col: u64 = ec_level.index()
+    for row in 0u64..40u64 {
+        if DATA_BIT_CAPACITIES[row][col] >= bit_length {
+            return .Normal((row + 1u64).to_u8())
+        }
+    }
+    .Normal(40u8)
+}
+
+/// Automatically select the smallest Normal QR version (`1..=40`) that fits `data` at `ec_level`,
+/// using optimal mixed-mode segmentation, and return the terminated `Bits`.
+pub fn encode_auto(data: [u8], ec_level: EcLevel) -> Bits fails { QrError } {
+    let raw_segs: Vec<Segment> = parse_segments(data)
+    let tiers: [u8; 3] = [9u8, 26u8, 40u8]
+    for tier_v in tiers {
+        let probe: Version = .Normal(tier_v)
+        let opt_segs: Vec<Segment> = optimize_segments(raw_segs.view_of(), probe)
+        let total_bits: u64 = total_encoded_len(opt_segs.view_of(), probe)
+        let cap: u64 = data_bit_capacity(probe, ec_level)?
+        if total_bits <= cap {
+            let min_ver: Version = find_min_version(total_bits, ec_level)
+            let bits: Bits = Bits.new(min_ver)
+            bits.reserve_bits(total_bits)
+            bits.push_segments(data, opt_segs.view_of())?
+            bits.push_terminator(ec_level)?
+            return bits
+        }
+    }
+    fail .DataTooLong
+}

@@ -1,0 +1,496 @@
+/// End-to-end QR Code conformance tests: canvas patterns, BCH format/version info,
+/// ISO/IEC 18004 Annex I bit-for-bit vectors, versions 1-40 (incl. v7+ version info and v40 max),
+/// full matrix extraction + RS verification, SVG/Unicode/ASCII renderers, and std.Tape property tests.
+namespace qrcode
+
+test "BCH(15,5) format info and BCH(18,6) version info match ISO 18004 tables exactly" {
+    let expected_qr_fmt: [u16; 32] = [
+        0x5412u16, 0x5125u16, 0x5e7cu16, 0x5b4bu16, 0x45f9u16, 0x40ceu16, 0x4f97u16, 0x4aa0u16,
+        0x77c4u16, 0x72f3u16, 0x7daau16, 0x789du16, 0x662fu16, 0x6318u16, 0x6c41u16, 0x6976u16,
+        0x1689u16, 0x13beu16, 0x1ce7u16, 0x19d0u16, 0x0762u16, 0x0255u16, 0x0d0cu16, 0x083bu16,
+        0x355fu16, 0x3068u16, 0x3f31u16, 0x3a06u16, 0x24b4u16, 0x2183u16, 0x2edau16, 0x2bedu16,
+    ]
+    let ec_by_fmt_bits: [EcLevel; 4] = [.M, .L, .H, .Q]
+    let masks: [MaskPattern; 8] = [
+        .Checkerboard, .HorizontalLines, .VerticalLines, .DiagonalLines,
+        .LargeCheckerboard, .Fields, .Diamonds, .Meadow,
+    ]
+    for e_idx in 0u64..4u64 {
+        let ec: EcLevel = ec_by_fmt_bits[e_idx]
+        for m_idx in 0u64..8u64 {
+            let mask: MaskPattern = masks[m_idx]
+            let got: u16 = bch_format_info_qr(ec, mask)
+            assert got == expected_qr_fmt[e_idx * 8u64 + m_idx]
+            assert decode_format_info_qr(got) == .Some((ec, mask))
+            // Single bit flip fails exact BCH match.
+            assert decode_format_info_qr(got ^ 1u16) == .None
+        }
+    }
+
+    let expected_ver_info: [u32; 34] = [
+        0x07c94u32, 0x085bcu32, 0x09a99u32, 0x0a4d3u32, 0x0bbf6u32, 0x0c762u32,
+        0x0d847u32, 0x0e60du32, 0x0f928u32, 0x10b78u32, 0x1145du32, 0x12a17u32,
+        0x13532u32, 0x149a6u32, 0x15683u32, 0x168c9u32, 0x177ecu32, 0x18ec4u32,
+        0x191e1u32, 0x1afabu32, 0x1b08eu32, 0x1cc1au32, 0x1d33fu32, 0x1ed75u32,
+        0x1f250u32, 0x209d5u32, 0x216f0u32, 0x228bau32, 0x2379fu32, 0x24b0bu32,
+        0x2542eu32, 0x26a64u32, 0x27541u32, 0x28c69u32,
+    ]
+    for v in 7u8..=40u8 {
+        let got: u32 = bch_version_info(v)
+        assert got == expected_ver_info[v.to_u64() - 7u64]
+        assert decode_version_info(got) == .Some(v)
+        assert decode_version_info(got ^ 0x40u32) == .None
+    }
+
+    // Spot check Micro QR BCH format info table.
+    assert bch_format_info_micro(1u8, .L, .HorizontalLines)? == 0x4445u16
+    assert bch_format_info_micro(2u8, .L, .LargeCheckerboard)? == 0x5099u16
+    assert bch_format_info_micro(4u8, .Q, .Meadow)? == 0x3bbau16
+}
+
+test "upstream canvas.rs functional patterns, alignment, timing, version info, and penalty scores" {
+    // Version 2 all functional patterns
+    let c2: Canvas = Canvas.new(.Normal(2u8), .L)
+    c2.draw_all_functional_patterns()
+    let expected_v2: str = "\n"
+    expected_v2.push("#######..????????.#######\n")
+    expected_v2.push("#.....#..????????.#.....#\n")
+    expected_v2.push("#.###.#..????????.#.###.#\n")
+    expected_v2.push("#.###.#..????????.#.###.#\n")
+    expected_v2.push("#.###.#..????????.#.###.#\n")
+    expected_v2.push("#.....#..????????.#.....#\n")
+    expected_v2.push("#######.#.#.#.#.#.#######\n")
+    expected_v2.push(".........????????........\n")
+    expected_v2.push("......#..????????........\n")
+    expected_v2.push("??????.??????????????????\n")
+    expected_v2.push("??????#??????????????????\n")
+    expected_v2.push("??????.??????????????????\n")
+    expected_v2.push("??????#??????????????????\n")
+    expected_v2.push("??????.??????????????????\n")
+    expected_v2.push("??????#??????????????????\n")
+    expected_v2.push("??????.??????????????????\n")
+    expected_v2.push("??????#?????????#####????\n")
+    expected_v2.push("........#???????#...#????\n")
+    expected_v2.push("#######..???????#.#.#????\n")
+    expected_v2.push("#.....#..???????#...#????\n")
+    expected_v2.push("#.###.#..???????#####????\n")
+    expected_v2.push("#.###.#..????????????????\n")
+    expected_v2.push("#.###.#..????????????????\n")
+    expected_v2.push("#.....#..????????????????\n")
+    expected_v2.push("#######..????????????????")
+    assert c2.to_debug_str() == expected_v2
+
+    // Micro QR 1 data placement vector from canvas.rs draw_codewords_test
+    let cm1: Canvas = Canvas.new(.Micro(1u8), .L)
+    cm1.draw_all_functional_patterns()
+    cm1.draw_data([0x6eu8, 0x5du8, 0xe2u8], [0x2bu8, 0x63u8])
+    let expected_m1: str = "\n"
+    expected_m1.push("#######.#.#\n")
+    expected_m1.push("#.....#..-*\n")
+    expected_m1.push("#.###.#..**\n")
+    expected_m1.push("#.###.#..*-\n")
+    expected_m1.push("#.###.#..**\n")
+    expected_m1.push("#.....#..*-\n")
+    expected_m1.push("#######..*-\n")
+    expected_m1.push(".........-*\n")
+    expected_m1.push("#........**\n")
+    expected_m1.push(".***-**---*\n")
+    expected_m1.push("#---*-*-**-")
+    assert cm1.to_debug_str() == expected_m1
+
+    // Upstream penalty_tests exact scores on HELLO WORLD v1-Q mask 0
+    let cp: Canvas = Canvas.new(.Normal(1u8), .Q)
+    cp.draw_all_functional_patterns()
+    cp.draw_data(
+        [0x20u8, 0x5bu8, 0x0bu8, 0x78u8, 0xd1u8, 0x72u8, 0xdcu8, 0x4du8, 0x43u8, 0x40u8, 0xecu8, 0x11u8, 0x00u8],
+        [0xa8u8, 0x48u8, 0x16u8, 0x52u8, 0xd9u8, 0x36u8, 0x9cu8, 0x00u8, 0x2eu8, 0x0fu8, 0xb4u8, 0x7au8, 0x10u8],
+    )
+    cp.apply_mask(.Checkerboard)?
+    assert cp.penalty_adjacent(true) == 88u64
+    assert cp.penalty_adjacent(false) == 92u64
+    assert cp.penalty_blocks() == 90u64
+    assert cp.penalty_finder(true) == 0u64
+    assert cp.penalty_finder(false) == 40u64
+    assert cp.penalty_balance() == 2u64
+
+    // Upstream Micro QR light-side penalty test (score == 168)
+    let h_side: [Color; 17] = [
+        .Dark, .Light, .Light, .Dark, .Dark, .Dark, .Light, .Light, .Dark,
+        .Light, .Dark, .Light, .Light, .Dark, .Light, .Light, .Light,
+    ]
+    let v_side: [Color; 17] = [
+        .Dark, .Dark, .Dark, .Light, .Light, .Dark, .Dark, .Light, .Dark,
+        .Light, .Dark, .Light, .Dark, .Light, .Light, .Dark, .Light,
+    ]
+    let cm4: Canvas = Canvas.new(.Micro(4u8), .Q)
+    for i in 0u64..17u64 {
+        cm4.put(i.to_i64(), -1i64, h_side[i])
+        cm4.put(-1i64, i.to_i64(), v_side[i])
+    }
+    assert cm4.penalty_micro_sides() == 168u64
+}
+
+priv fn check_functional_match(v: Version) {
+    let c: Canvas = Canvas.new(v, .L)
+    c.draw_all_functional_patterns()
+    let w: u64 = v.width()
+    for y in 0u64..w {
+        for x in 0u64..w {
+            let drawn: bool = c.get(x.to_i64(), y.to_i64()) != .Empty
+            assert is_functional_module(v, x, y) == drawn
+        }
+    }
+}
+
+test "is_functional_module matches Canvas.draw_all_functional_patterns (Micro M1-M4, Normal 1-14)" {
+    let versions: [Version; 10] = [
+        .Micro(1u8), .Micro(2u8), .Micro(3u8), .Micro(4u8),
+        .Normal(1u8), .Normal(2u8), .Normal(6u8), .Normal(7u8),
+        .Normal(10u8), .Normal(14u8),
+    ]
+    for v in versions {
+        check_functional_match(v)
+    }
+}
+
+test "is_functional_module matches Canvas.draw_all_functional_patterns (Normal 21, 27, 40)" {
+    check_functional_match(.Normal(21u8))
+    check_functional_match(.Normal(27u8))
+    check_functional_match(.Normal(40u8))
+}
+
+test "ISO/IEC 18004 Annex I Normal QR (01234567 v1-M) and Micro QR (M2-L) bit-for-bit match" {
+    let code: QrCode = QrCode.with_version("01234567", .Normal(1u8), .M)?
+    assert code.version() == .Normal(1u8)
+    assert code.error_correction_level() == .M
+    assert code.mask_pattern() == .VerticalLines
+    assert code.width() == 21u64
+
+    let expected: str = ""
+    expected.push("#######..#.##.#######\n")
+    expected.push("#.....#..####.#.....#\n")
+    expected.push("#.###.#.#.....#.###.#\n")
+    expected.push("#.###.#.##....#.###.#\n")
+    expected.push("#.###.#.#.###.#.###.#\n")
+    expected.push("#.....#.#...#.#.....#\n")
+    expected.push("#######.#.#.#.#######\n")
+    expected.push("........#..##........\n")
+    expected.push("#.#####..#..#.#####..\n")
+    expected.push("...#.#.##.#.#..#.##..\n")
+    expected.push("..#...##.#.#.#..#####\n")
+    expected.push("....#....#.....####..\n")
+    expected.push("...######..#.#..#....\n")
+    expected.push("........#.#####..##..\n")
+    expected.push("#######..##.#.##.....\n")
+    expected.push("#.....#.#.#####...#.#\n")
+    expected.push("#.###.#.#...#..#.##..\n")
+    expected.push("#.###.#.##..#..#.....\n")
+    expected.push("#.###.#.#.##.#..#.#..\n")
+    expected.push("#.....#........##.##.\n")
+    expected.push("#######.####.#..#.#..")
+    assert code.to_debug_str("#", ".") == expected
+
+    // Auto version selection produces identical output for QrCode.new("01234567")
+    let auto_code: QrCode = QrCode.new("01234567")?
+    assert auto_code.to_colors() == code.to_colors()
+
+    // Full mathematical extraction: Format Info + zig-zag + deinterleave + RS syndrome == 0
+    assert code.extract_format_info()? == (.M, .VerticalLines)
+    assert code.extract_version_info()? == .None
+    let recovered: Vec<u8> = code.extract_and_verify_codewords()?
+    let expected_bits: Bits = encode_auto("01234567", .M)?
+    assert recovered == expected_bits.into_bytes()
+
+    // ISO Annex I Micro QR (01234567, M2-L)
+    let micro: QrCode = QrCode.with_version("01234567", .Micro(2u8), .L)?
+    assert micro.width() == 13u64
+    let expected_micro: str = ""
+    expected_micro.push("#######.#.#.#\n")
+    expected_micro.push("#.....#.###.#\n")
+    expected_micro.push("#.###.#..##.#\n")
+    expected_micro.push("#.###.#..####\n")
+    expected_micro.push("#.###.#.###..\n")
+    expected_micro.push("#.....#.#...#\n")
+    expected_micro.push("#######..####\n")
+    expected_micro.push(".........##..\n")
+    expected_micro.push("##.#....#...#\n")
+    expected_micro.push(".##.#.#.#.#.#\n")
+    expected_micro.push("###..#######.\n")
+    expected_micro.push("...#.#....##.\n")
+    expected_micro.push("###.#..##.###")
+    assert micro.to_debug_str("#", ".") == expected_micro
+    let micro_rec: Vec<u8> = micro.extract_and_verify_codewords()?
+    assert micro_rec.len() == 5u64
+}
+
+test "HELLO WORLD v1-Q, URLs across all 4 EC levels, and ECI UTF-8 end-to-end verification" {
+    let hw: QrCode = QrCode.with_error_correction_level("HELLO WORLD", .Q)?
+    assert hw.version() == .Normal(1u8)
+    assert hw.mask_pattern() == .Checkerboard
+    let hw_cw: Vec<u8> = hw.extract_and_verify_codewords()?
+    assert hw_cw == [
+        0x20u8, 0x5bu8, 0x0bu8, 0x78u8, 0xd1u8, 0x72u8, 0xdcu8,
+        0x4du8, 0x43u8, 0x40u8, 0xecu8, 0x11u8, 0xecu8,
+    ]
+
+    let url: str = "https://github.com/Blood-Libs/qrcode"
+    let levels: [EcLevel; 4] = [.L, .M, .Q, .H]
+    for ec in levels {
+        let q: QrCode = QrCode.from_str_with_ec(url, ec)?
+        let (fmt_ec, fmt_mask) = q.extract_format_info()?
+        assert fmt_ec == ec
+        assert fmt_mask == q.mask_pattern()
+        let extracted: Vec<u8> = q.extract_and_verify_codewords()?
+        let expected: Bits = encode_auto(url, ec)?
+        assert extracted == expected.into_bytes()
+    }
+
+    // ECI UTF-8 (designator 26)
+    let eci_qr: QrCode = QrCode.with_eci("Olá, Blood! 🚀", 26u32, .M)?
+    let eci_cw: Vec<u8> = eci_qr.extract_and_verify_codewords()?
+    // First nibble must be ECI mode indicator 0111 (0x7_) followed by 26 = 0x1A -> [0x71, 0xA4, ...]
+    assert eci_cw[0] == 0x71u8
+    assert (eci_cw[1] >> 4u8) == 0xau8
+}
+
+test "Version 7+ Version Info (v7, v10, v15) full matrix extraction and RS verification" {
+    let explicit_versions: [u8; 3] = [7u8, 10u8, 15u8]
+    for v in explicit_versions {
+        let q: QrCode = QrCode.with_version("BLOOD-LIBS-QRCODE-2026", .Normal(v), .Q)?
+        assert q.width() == v.to_u64() * 4u64 + 17u64
+        assert q.extract_version_info()? == .Some(v)
+        let (ec, mask) = q.extract_format_info()?
+        assert ec == .Q
+        assert mask == q.mask_pattern()
+        let rec: Vec<u8> = q.extract_and_verify_codewords()?
+        let b: Bits = Bits.new(.Normal(v))
+        b.push_optimal_data("BLOOD-LIBS-QRCODE-2026")?
+        b.push_terminator(.Q)?
+        assert rec == b.into_bytes()
+    }
+}
+
+test "Version 27 (tier 3) full matrix extraction, Version Info BCH, and RS verification" {
+    let q: QrCode = QrCode.with_version("BLOOD-LIBS-QRCODE-TIER3-V27", .Normal(27u8), .Q)?
+    assert q.width() == 125u64
+    assert q.extract_version_info()? == .Some(27u8)
+    let (ec, mask) = q.extract_format_info()?
+    assert ec == .Q
+    assert mask == q.mask_pattern()
+    let rec: Vec<u8> = q.extract_and_verify_codewords()?
+    let b: Bits = Bits.new(.Normal(27u8))
+    b.push_optimal_data("BLOOD-LIBS-QRCODE-TIER3-V27")?
+    b.push_terminator(.Q)?
+    assert rec == b.into_bytes()
+}
+
+test "Version 40-L exact ISO maximum capacities (7089 Numeric, 4296 Alphanumeric, 2953 Byte)" {
+    let num_max: Vec<u8> = Vec.filled<u8>(7089u64, 0x35u8)
+    let b_num: Bits = encode_auto(num_max.view_of(), .L)?
+    assert b_num.version() == .Normal(40u8)
+    num_max.push(0x35u8)
+    let over_num: Result<Bits, QrError> = try encode_auto(num_max.view_of(), .L)
+    assert over_num == .Err(.DataTooLong)
+
+    let alpha_max: Vec<u8> = Vec.filled<u8>(4296u64, 0x41u8)
+    let b_alpha: Bits = encode_auto(alpha_max.view_of(), .L)?
+    assert b_alpha.version() == .Normal(40u8)
+    alpha_max.push(0x41u8)
+    let over_alpha: Result<Bits, QrError> = try encode_auto(alpha_max.view_of(), .L)
+    assert over_alpha == .Err(.DataTooLong)
+
+    let byte_max: Vec<u8> = Vec.filled<u8>(2953u64, 0x61u8)
+    let b_byte: Bits = encode_auto(byte_max.view_of(), .L)?
+    assert b_byte.version() == .Normal(40u8)
+    let byte_over: Vec<u8> = byte_max.clone()
+    byte_over.push(0x61u8)
+    let over_byte: Result<Bits, QrError> = try encode_auto(byte_over.view_of(), .L)
+    assert over_byte == .Err(.DataTooLong)
+
+    // Verify all 25 RS blocks of max-capacity 2953-byte v40-L payload
+    let raw40: Vec<u8> = b_byte.into_bytes()
+    assert raw40.len() == 2956u64
+    let (data40, ec40) = construct_codewords(raw40.view_of(), .Normal(40u8), .L)?
+    assert data40.len() == 2956u64
+    assert ec40.len() == 750u64
+    let rec40: Vec<u8> = deinterleave_and_verify_blocks(
+        data40.view_of(),
+        ec40.view_of(),
+        .Normal(40u8),
+        .L,
+    )?
+    assert rec40 == raw40
+}
+
+test "Version 40 full 177x177 matrix, BCH Version Info, Format Info, and 25-block RS extraction" {
+    let byte_max: Vec<u8> = Vec.filled<u8>(2953u64, 0x61u8)
+    let b_byte: Bits = encode_auto(byte_max.view_of(), .L)?
+    let q40: QrCode = QrCode.with_error_correction_level(byte_max.view_of(), .L)?
+    assert q40.version() == .Normal(40u8)
+    assert q40.width() == 177u64
+    assert q40.to_matrix().len() == 177u64 * 177u64
+    assert q40.extract_version_info()? == .Some(40u8)
+    let rec40: Vec<u8> = q40.extract_and_verify_codewords()?
+    assert rec40 == b_byte.into_bytes()
+}
+
+test "SVG, Unicode half-block, and ASCII renderers match upstream vectors and XML structure" {
+    // 1. Exact byte-for-byte parity with upstream test_annex_i_qr_as_svg.svg (ModulePath mode)
+    let q: QrCode = QrCode.new("01234567")?
+    let svg_mod: str = q.to_svg(SvgOptions {
+        module_size: 8u64,
+        quiet_zone: 4u64,
+        dark_color: "#000",
+        light_color: "#fff",
+        path_mode: .ModulePath,
+    })
+    assert svg_mod.len() == 3511u64
+    assert svg_mod.starts_with(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><svg xmlns=\"http://www.w3.org/2000/svg\" version=\"1.1\" width=\"232\" height=\"232\" viewBox=\"0 0 232 232\" shape-rendering=\"crispEdges\"><path d=\"M0 0h232v232H0z\" fill=\"#fff\"/><path fill=\"#000\" d=\"M32 32h8v8h-8zM40 32h8v8h-8z",
+    )
+    assert svg_mod.ends_with("M176 192h8v8h-8z\"/></svg>")
+
+    // 2. CompactPath mode merges horizontal runs and is strictly smaller than ModulePath
+    let svg_compact: str = q.to_svg(SvgOptions.default())
+    assert svg_compact.len() < svg_mod.len()
+    assert svg_compact.contains("viewBox=\"0 0 232 232\"")
+    assert svg_compact.contains("M32 32h56v8h-56z") // Top-left 7-module finder top bar merged (7*8 = 56px)!
+    assert svg_compact.ends_with("\"/></svg>")
+
+    // 3. Rects mode emits <rect> elements
+    let svg_rects: str = q.to_svg(SvgOptions {
+        module_size: 4u64,
+        quiet_zone: 2u64,
+        path_mode: .Rects,
+        include_xml_header: false,
+    })
+    assert svg_rects.starts_with("<svg ")
+    assert svg_rects.contains("<rect x=\"8\" y=\"8\" width=\"28\" height=\"4\"/>")
+    assert svg_rects.ends_with("</g></svg>")
+
+    // 4. Upstream render/unicode.rs exact half-block tests (normal and inverted)
+    let m_u1: QrCode = QrCode.with_version("09876542", .Micro(2u8), .L)?
+    let expected_u1: str = ""
+    expected_u1.push("                 \n")
+    expected_u1.push("  █▀▀▀▀▀█ ▀ █ ▀  \n")
+    expected_u1.push("  █ ███ █  ▀ █   \n")
+    expected_u1.push("  █ ▀▀▀ █  ▀█ █  \n")
+    expected_u1.push("  ▀▀▀▀▀▀▀ ▄▀▀ █  \n")
+    expected_u1.push("  ▀█ ▀▀▀▀▀██▀▀▄  \n")
+    expected_u1.push("  ▀███▄ ▀▀ █ ██  \n")
+    expected_u1.push("  ▀▀▀ ▀ ▀▀ ▀  ▀  \n")
+    expected_u1.push("                 ")
+    assert m_u1.to_unicode_string(true) == expected_u1
+
+    let m_u2: QrCode = QrCode.with_version("12345678", .Micro(2u8), .L)?
+    let expected_u2: str = ""
+    expected_u2.push("█████████████████\n")
+    expected_u2.push("██ ▄▄▄▄▄ █▄▀▄█▄██\n")
+    expected_u2.push("██ █   █ █   █ ██\n")
+    expected_u2.push("██ █▄▄▄█ █▄▄██▀██\n")
+    expected_u2.push("██▄▄▄▄▄▄▄█▄▄▄▀ ██\n")
+    expected_u2.push("██▄ ▀ ▀ ▀▄▄  ████\n")
+    expected_u2.push("██▄▄▀▄█ ▀▀▀ ▀▄▄██\n")
+    expected_u2.push("██▄▄▄█▄▄█▄██▄█▄██\n")
+    expected_u2.push("▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀")
+    assert m_u2.to_unicode_string_inverted(true) == expected_u2
+
+    // 5. ASCII string check
+    let ascii_no_qz: str = q.to_ascii_string(false)
+    let lines: Vec<str> = ascii_no_qz.lines()
+    assert lines.len() == 21u64
+    assert lines[0].len() == 42u64
+    let ascii_qz: str = q.to_ascii_string(true)
+    assert ascii_qz.lines().len() == 29u64
+}
+
+test "edge cases: empty input, version validation, zig-zag count, and error formatting" {
+    // Empty input encodes as valid Normal(1)-M symbol with verified RS syndromes
+    let empty_qr: QrCode = QrCode.new("")?
+    assert empty_qr.version() == .Normal(1u8)
+    assert empty_qr.width() == 21u64
+    assert empty_qr.max_allowed_errors() == 4u64
+    assert empty_qr.is_functional(0u64, 0u64)
+    assert !empty_qr.is_functional(14u64, 14u64)
+    let rec: Vec<u8> = empty_qr.extract_and_verify_codewords()?
+    assert rec.len() == 16u64
+    assert rec[0] == 0x00u8
+    assert rec[1] == 0xecu8
+    assert rec[2] == 0x11u8
+
+    // Version bounds & unsupported Micro EC levels
+    let v0: Result<Version, QrError> = try Version.normal(0u8)
+    assert v0 == .Err(.InvalidVersion)
+    let v41: Result<Version, QrError> = try Version.normal(41u8)
+    assert v41 == .Err(.InvalidVersion)
+    let m0: Result<Version, QrError> = try Version.micro(0u8)
+    assert m0 == .Err(.InvalidVersion)
+    let m5: Result<Version, QrError> = try Version.micro(5u8)
+    assert m5 == .Err(.InvalidVersion)
+    let bad_m1_m: Result<QrCode, QrError> = try QrCode.with_version("12", .Micro(1u8), .M)
+    assert bad_m1_m == .Err(.InvalidVersion)
+    let bad_m4_h: Result<QrCode, QrError> = try QrCode.with_version("12", .Micro(4u8), .H)
+    assert bad_m4_h == .Err(.InvalidVersion)
+
+    // Exact zig-zag coordinate counts (excludes timing column 6 for Normal, column 0 for Micro)
+    let zz_v1: Vec<(u64, u64)> = zigzag_coordinates(.Normal(1u8))
+    assert zz_v1.len() == 20u64 * 21u64
+    assert zz_v1[0] == (20u64, 20u64)
+    assert zz_v1[1] == (19u64, 20u64)
+    assert zz_v1[zz_v1.len() - 1u64] == (0u64, 20u64)
+
+    let zz_m1: Vec<(u64, u64)> = zigzag_coordinates(.Micro(1u8))
+    assert zz_m1.len() == 10u64 * 11u64
+    assert zz_m1[0] == (10u64, 10u64)
+    assert zz_m1[zz_m1.len() - 1u64] == (1u64, 0u64)
+
+    // Helper coverage
+    assert Color.Dark.select(1u64, 0u64) == 1u64
+    assert Color.Light.select(1u64, 0u64) == 0u64
+    assert Color.Dark.invert() == .Light
+    assert QrError.DataTooLong.format().contains("too long")
+    assert empty_qr.into_colors().len() == 441u64
+}
+
+test "property: random payloads across all EC levels round-trip matrix extraction and RS syndromes" (_seed: u64, mut t: std.Tape) {
+    let ec_idx: u64 = t.pick(4u64)
+    let ec: EcLevel = match ec_idx {
+        0u64 => .L,
+        1u64 => .M,
+        2u64 => .Q,
+        _ => .H,
+    }
+    let kind: u64 = t.pick(4u64)
+    let len: u64 = t.pick(120u64)
+    let data: Vec<u8> = Vec.with_capacity(len)
+    for _ in 0u64..len {
+        let b: u8 = if kind == 0u64 {
+            // Pure numeric
+            (0x30u64 + t.pick(10u64)).to_u8()
+        } else if kind == 1u64 {
+            // Uppercase alphanumeric
+            let k: u64 = t.pick(36u64)
+            if k < 10u64 { (0x30u64 + k).to_u8() } else { (0x41u64 + (k - 10u64)).to_u8() }
+        } else if kind == 2u64 {
+            // Printable ASCII (mixed modes)
+            (0x20u64 + t.pick(95u64)).to_u8()
+        } else {
+            // Arbitrary raw bytes
+            t.pick(256u64).to_u8()
+        }
+        data.push(b)
+    }
+
+    let q: QrCode = QrCode.with_error_correction_level(data.view_of(), ec)?
+    let expected_bits: Bits = encode_auto(data.view_of(), ec)?
+    assert q.version() == expected_bits.version()
+    assert q.error_correction_level() == ec
+    assert q.to_matrix().len() == q.width() * q.width()
+
+    // Format Info, Version Info (v7+), zig-zag extraction, deinterleaving, RS syndrome == 0
+    let (fmt_ec, fmt_mask) = q.extract_format_info()?
+    assert fmt_ec == ec
+    assert fmt_mask == q.mask_pattern()
+    let recovered: Vec<u8> = q.extract_and_verify_codewords()?
+    assert recovered == expected_bits.into_bytes()
+}

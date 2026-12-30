@@ -1,0 +1,245 @@
+/// Comprehensive tests for 1D Barcodes: Code 128 (Sets A/B/C, optimal DP switching, mod-103 checksum),
+/// EAN-13, EAN-8, UPC-A (check digits, L/G/R parity encoding, guard bars), SVG renderers,
+/// module decoders, and seeded `std.Tape` property tests.
+namespace qrcode.barcode
+
+priv fn popcount_u16(v: u16) -> u64 {
+    let x: u16 = v
+    let c: u64 = 0u64
+    while x != 0u16 {
+        c += (x & 1u16).to_u64()
+        x = x >> 1u16
+    }
+    c
+}
+
+test "Code 128 ISO/IEC 15417 pattern table invariants (107 unique symbols, even bar parity)" {
+    for i in 0u64..106u64 {
+        let p: u16 = CODE128_PATTERNS[i]
+        // Must start with a dark bar (bit 10) and end with a light space (bit 0).
+        assert ((p >> 10u16) & 1u16) == 1u16
+        assert (p & 1u16) == 0u16
+        // Even number of dark modules (bars) in every symbol 0..=105.
+        assert (popcount_u16(p) & 1u64) == 0u64
+        // Unique across 0..=105.
+        for j in (i + 1u64)..106u64 {
+            assert p != CODE128_PATTERNS[j]
+        }
+    }
+    // Stop pattern (106): 13 modules `2331112` = 0b1100011101011 = 0x18EB
+    assert CODE128_PATTERNS[106] == 0x18ebu16
+}
+
+test "Code 128 known vectors, optimal A/B/C switching, SHIFT, checksum, and round-trip decode" {
+    // Classic "Wikipedia" vector in Code 128B: Start B (104), checksum == 88
+    let wiki: Barcode = code128("Wikipedia")?
+    assert wiki.kind() == .Code128
+    assert wiki.text() == "Wikipedia"
+    let wcw: [u8] = wiki.codewords()
+    assert wcw[0] == CODE128_START_B
+    assert wcw[wcw.len() - 2u64] == 88u8
+    assert wcw[wcw.len() - 1u64] == CODE128_STOP
+    assert wiki.module_count() == (wcw.len() - 1u64) * 11u64 + 13u64
+    assert decode_code128_modules(wiki.modules())? == "Wikipedia"
+
+    // Pure even digits automatically start in Code C (105): 12, 34, 56 -> 6 total codewords
+    let digits: Barcode = code128("123456")?
+    assert digits.codewords()[0] == CODE128_START_C
+    assert digits.codewords().len() == 6u64
+    assert digits.codewords()[1] == 12u8
+    assert digits.codewords()[2] == 34u8
+    assert digits.codewords()[3] == 56u8
+    assert decode_code128_modules(digits.modules())? == "123456"
+
+    // Mixed letters + digits auto-switch B -> C -> B
+    let mixed: Barcode = code128("INV-20261230-OK")?
+    let pure_b: Barcode = code128_b("INV-20261230-OK")?
+    assert mixed.codewords().len() < pure_b.codewords().len()
+    assert decode_code128_modules(mixed.modules())? == "INV-20261230-OK"
+    assert decode_code128_modules(pure_b.modules())? == "INV-20261230-OK"
+
+    // Control characters use Set A / SHIFT cleanly
+    let ctrl_a: Barcode = code128("A\nB")?
+    assert ctrl_a.codewords()[0] == CODE128_START_A
+    assert decode_code128_modules(ctrl_a.modules())? == "A\nB"
+
+    let shift_ab: Barcode = code128("hello\rworld")?
+    assert decode_code128_modules(shift_ab.modules())? == "hello\rworld"
+    let has_shift: bool = for cw in shift_ab.codewords() {
+        if cw == CODE128_SHIFT { break true }
+    } else {
+        false
+    }
+    assert has_shift
+
+    // Explicit Set A and Set C encoders
+    let sa: Barcode = code128_a("ORDER 42\t")?
+    assert decode_code128_modules(sa.modules())? == "ORDER 42\t"
+    let sc: Barcode = code128_c("00998877")?
+    assert sc.codewords()[0] == CODE128_START_C
+    assert decode_code128_modules(sc.modules())? == "00998877"
+
+    // Error handling
+    let empty_err: Result<Barcode, BarcodeError> = try code128("")
+    assert empty_err == .Err(.EmptyInput)
+    let non_ascii: Result<Barcode, BarcodeError> = try code128("café")
+    assert non_ascii == .Err(.InvalidCharacter { byte: 0xc3u8, at: 3u64 })
+    let odd_c: Result<Barcode, BarcodeError> = try code128_c("123")
+    assert odd_c == .Err(.InvalidLength { expected: 4u64, actual: 3u64 })
+    let lower_a: Result<Barcode, BarcodeError> = try code128_a("abc")
+    assert lower_a == .Err(.InvalidCharacter { byte: 0x61u8, at: 0u64 })
+    let ctrl_b: Result<Barcode, BarcodeError> = try code128_b("\n")
+    assert ctrl_b == .Err(.InvalidCharacter { byte: 0x0au8, at: 0u64 })
+
+    // Tampering a bar fails checksum / pattern validation
+    let tampered: Vec<bool> = []
+    for m in wiki.modules() { tampered.push(m) }
+    tampered[20] = !tampered[20]
+    let dec_bad: Result<str, BarcodeError> = try decode_code128_modules(tampered.view_of())
+    assert dec_bad == .Err(.InvalidBarcodeData)
+}
+
+test "EAN-13, EAN-8, and UPC-A check digits, encoding, UPC-A/EAN-13 equivalence, and decoding" {
+    // Classic GS1 / ISBN-13 / retail vectors
+    assert ean13_check_digit("400638133393")? == 1u8
+    assert ean13_check_digit("590123412345")? == 7u8
+    assert ean13_check_digit("978020137962")? == 4u8
+    assert verify_ean13("4006381333931")
+    assert !verify_ean13("4006381333932")
+    assert !verify_ean13("400638133393")
+    assert !verify_ean13("400638133393X")
+
+    let e13: Barcode = ean13("400638133393")?
+    assert e13.kind() == .Ean13
+    assert e13.text() == "4006381333931"
+    assert e13.module_count() == 95u64
+    assert decode_ean_modules(e13.modules())? == "4006381333931"
+
+    // Passing full 13 digits with valid check digit succeeds; wrong check digit fails
+    let e13_full: Barcode = ean13("4006381333931")?
+    assert e13_full.modules() == e13.modules()
+    let e13_bad_ck: Result<Barcode, BarcodeError> = try ean13("4006381333939")
+    assert e13_bad_ck == .Err(.InvalidCheckDigit { expected: 1u8, actual: 9u8 })
+
+    // Test every leading digit 0..=9 (exercises all 10 EAN-13 L/G parity rows)
+    let leads: [str; 10] = [
+        "001234567890", "123456789012", "234567890123", "345678901234", "456789012345",
+        "567890123456", "678901234567", "789012345678", "890123456789", "978020137962",
+    ]
+    for prefix in leads {
+        let bc: Barcode = ean13(prefix)?
+        assert bc.module_count() == 95u64
+        assert verify_ean13(bc.text())
+        assert decode_ean_modules(bc.modules())? == bc.text()
+    }
+
+    // EAN-8 vectors
+    assert ean8_check_digit("9638507")? == 4u8
+    assert ean8_check_digit("7351353")? == 7u8
+    assert verify_ean8("96385074")
+    assert !verify_ean8("96385075")
+    let e8: Barcode = ean8("9638507")?
+    assert e8.kind() == .Ean8
+    assert e8.text() == "96385074"
+    assert e8.module_count() == 67u64
+    assert decode_ean_modules(e8.modules())? == "96385074"
+
+    // UPC-A vectors + structural equivalence with EAN-13("0" + upca)
+    assert upca_check_digit("03600029145")? == 2u8
+    assert upca_check_digit("72527273070")? == 6u8
+    assert verify_upca("036000291452")
+    assert !verify_upca("036000291453")
+    let upc: Barcode = upca("03600029145")?
+    assert upc.kind() == .UpcA
+    assert upc.text() == "036000291452"
+    assert upc.module_count() == 95u64
+    let ean_equiv: Barcode = ean13("0036000291452")?
+    assert upc.modules() == ean_equiv.modules()
+    assert decode_ean_modules(upc.modules())? == "0036000291452"
+}
+
+test "1D Barcode SVG, XML escaping, ASCII, and Unicode renderers" {
+    let bc: Barcode = code128("A<B>&\"'1234")?
+    let svg: str = bc.to_svg(BarcodeSvgOptions {
+        module_width: 2u64,
+        height: 60u64,
+        quiet_zone: 10u64,
+        show_text: true,
+    })
+    assert svg.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><svg ")
+    assert svg.contains("<path fill=\"#000000\" d=\"")
+    assert svg.contains("A&lt;B&gt;&amp;&quot;&apos;1234</text></svg>")
+
+    let e13: Barcode = ean13("4006381333931")?
+    let e13_svg: str = e13.to_svg(BarcodeSvgOptions { show_text: true })
+    assert e13_svg.contains("width=\"230\"") // (95 + 2*10) * 2 = 230
+    assert e13_svg.contains("height=\"100\"") // 80 + 20 = 100
+    assert e13_svg.contains(">4006381333931</text></svg>")
+    // Guard bars are extended to 88px (80 + 8) when show_text is enabled
+    assert e13_svg.contains("v88")
+    assert e13_svg.contains("v80")
+
+    assert e13.to_ascii().len() == 95u64
+    assert e13.to_unicode().len() > 95u64
+}
+
+test "property: random ASCII inputs round-trip through optimal Code 128 encoder and decoder" (_seed: u64, mut t: std.Tape) {
+    let len: u64 = 1u64 + t.pick(40u64)
+    let b: std.text.Builder = std.text.Builder.with_capacity(len)
+    let printable_only: bool = true
+    for _ in 0u64..len {
+        let mode: u64 = t.pick(3u64)
+        let ch: u8 = if mode == 0u64 {
+            (0x30u64 + t.pick(10u64)).to_u8()
+        } else if mode == 1u64 {
+            (0x20u64 + t.pick(95u64)).to_u8()
+        } else {
+            printable_only = false
+            t.pick(128u64).to_u8()
+        }
+        if ch < 128u8 {
+            b.push_byte(ch)
+        }
+    }
+    let s: str = b.finish()
+    let bc: Barcode = code128(s)?
+    assert decode_code128_modules(bc.modules())? == s
+    if printable_only {
+        let pure_b: Barcode = code128_b(s)?
+        assert bc.codewords().len() <= pure_b.codewords().len()
+    }
+}
+
+test "property: random EAN-13, EAN-8, and UPC-A codes round-trip check digit and module decoding" (_seed: u64, mut t: std.Tape) {
+    let b12: std.text.Builder = std.text.Builder.with_capacity(12u64)
+    for _ in 0u64..12u64 {
+        let d: u8 = (0x30u64 + t.pick(10u64)).to_u8()
+        if d < 128u8 { b12.push_byte(d) }
+    }
+    let d12: str = b12.finish()
+    let e13: Barcode = ean13(d12)?
+    assert verify_ean13(e13.text())
+    assert decode_ean_modules(e13.modules())? == e13.text()
+
+    let b7: std.text.Builder = std.text.Builder.with_capacity(7u64)
+    for _ in 0u64..7u64 {
+        let d: u8 = (0x30u64 + t.pick(10u64)).to_u8()
+        if d < 128u8 { b7.push_byte(d) }
+    }
+    let d7: str = b7.finish()
+    let e8: Barcode = ean8(d7)?
+    assert verify_ean8(e8.text())
+    assert decode_ean_modules(e8.modules())? == e8.text()
+
+    let b11: std.text.Builder = std.text.Builder.with_capacity(11u64)
+    for _ in 0u64..11u64 {
+        let d: u8 = (0x30u64 + t.pick(10u64)).to_u8()
+        if d < 128u8 { b11.push_byte(d) }
+    }
+    let d11: str = b11.finish()
+    let upc: Barcode = upca(d11)?
+    assert verify_upca(upc.text())
+    let expected_ean: str = "0"
+    expected_ean.push(upc.text())
+    assert decode_ean_modules(upc.modules())? == expected_ean
+}

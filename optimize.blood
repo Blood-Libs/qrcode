@@ -1,0 +1,176 @@
+/// Optimal data segmentation (Numeric / Alphanumeric / Byte / Shift-JIS Kanji) for QR Codes.
+///
+/// Mirrors the character-set state machine and segment merger of `kennytm/qrcode-rust/src/optimize.rs`.
+namespace qrcode
+
+/// A contiguous slice `[begin..end)` of input bytes committed to a QR encoding mode.
+@derive(Copy, Eq, Show)
+pub struct Segment {
+    /// Encoding mode for this slice.
+    pub mode: Mode,
+    /// Inclusive start byte index.
+    pub begin: u64,
+    /// Exclusive end byte index.
+    pub end: u64,
+}
+
+/// Total encoded bit length of `seg` (mode indicator + character count + payload) in `version`.
+pub fn Segment.encoded_len(seg: Segment, version: Version) -> u64 {
+    let byte_size: u64 = seg.end - seg.begin
+    let chars_count: u64 = match seg.mode {
+        .Kanji => byte_size / 2u64,
+        _ => byte_size,
+    }
+    version.mode_bits_count()
+        + seg.mode.length_bits_count(version)
+        + seg.mode.data_bits_count(chars_count)
+}
+
+/// Exclusive character-set classification for the segmentation state machine (`0..=9`).
+priv fn excl_char_set(c: u8) -> u64 {
+    if c == 0x20u8 || c == 0x24u8 || c == 0x25u8 || c == 0x2au8 || c == 0x2bu8
+        || (c >= 0x2du8 && c <= 0x2fu8) || c == 0x3au8
+    {
+        1u64 // Symbol
+    } else if c >= 0x30u8 && c <= 0x39u8 {
+        2u64 // Numeric
+    } else if c >= 0x41u8 && c <= 0x5au8 {
+        3u64 // Alpha
+    } else if c >= 0x81u8 && c <= 0x9fu8 {
+        4u64 // KanjiHi1
+    } else if c >= 0xe0u8 && c <= 0xeau8 {
+        5u64 // KanjiHi2
+    } else if c == 0xebu8 {
+        6u64 // KanjiHi3
+    } else if c == 0x40u8 || (c >= 0x5bu8 && c <= 0x7eu8) || c == 0x80u8
+        || (c >= 0xa0u8 && c <= 0xbfu8)
+    {
+        7u64 // KanjiLo1
+    } else if (c >= 0xc0u8 && c <= 0xdfu8) || (c >= 0xecu8 && c <= 0xfcu8) {
+        8u64 // KanjiLo2
+    } else {
+        9u64 // Byte
+    }
+}
+
+// State constants (multiples of 10):
+// 0 = Init, 10 = Numeric, 20 = Alpha, 30 = Byte, 40 = KanjiHi12, 50 = KanjiHi3, 60 = Kanji
+// Action constants:
+// 0 = Idle, 1 = Numeric, 2 = Alpha, 3 = Byte, 4 = Kanji, 5 = KanjiAndSingleByte
+priv const NEXT_STATE: [u64; 70] = [
+    // Init (0)
+    0u64, 20u64, 10u64, 20u64, 40u64, 40u64, 50u64, 30u64, 30u64, 30u64,
+    // Numeric (10)
+    0u64, 20u64, 10u64, 20u64, 40u64, 40u64, 50u64, 30u64, 30u64, 30u64,
+    // Alpha (20)
+    0u64, 20u64, 10u64, 20u64, 40u64, 40u64, 50u64, 30u64, 30u64, 30u64,
+    // Byte (30)
+    0u64, 20u64, 10u64, 20u64, 40u64, 40u64, 50u64, 30u64, 30u64, 30u64,
+    // KanjiHi12 (40)
+    0u64, 20u64, 10u64, 60u64, 60u64, 60u64, 60u64, 60u64, 60u64, 30u64,
+    // KanjiHi3 (50)
+    0u64, 20u64, 10u64, 60u64, 60u64, 40u64, 50u64, 60u64, 30u64, 30u64,
+    // Kanji (60)
+    0u64, 20u64, 10u64, 20u64, 40u64, 40u64, 50u64, 30u64, 30u64, 30u64,
+]
+
+priv const TRANSITION_ACTION: [u8; 70] = [
+    // Init (0)
+    0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+    // Numeric (10)
+    1u8, 1u8, 0u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8,
+    // Alpha (20)
+    2u8, 0u8, 2u8, 0u8, 2u8, 2u8, 2u8, 2u8, 2u8, 2u8,
+    // Byte (30)
+    3u8, 3u8, 3u8, 3u8, 3u8, 3u8, 3u8, 0u8, 0u8, 0u8,
+    // KanjiHi12 (40)
+    5u8, 5u8, 5u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 5u8,
+    // KanjiHi3 (50)
+    5u8, 5u8, 5u8, 0u8, 0u8, 5u8, 5u8, 0u8, 5u8, 5u8,
+    // Kanji (60)
+    4u8, 4u8, 4u8, 4u8, 0u8, 0u8, 0u8, 4u8, 4u8, 4u8,
+]
+
+/// Parse raw input bytes into minimal exclusive-mode segments (before optimization).
+pub fn parse_segments(data: [u8]) -> Vec<Segment> {
+    let out: Vec<Segment> = []
+    let n: u64 = data.len()
+    let state: u64 = 0u64
+    let begin: u64 = 0u64
+
+    for i in 0u64..=n {
+        let ecs: u64 = if i < n { excl_char_set(data[i]) } else { 0u64 }
+        let idx: u64 = state + ecs
+        state = NEXT_STATE[idx]
+        let action: u8 = TRANSITION_ACTION[idx]
+
+        if action == 0u8 {
+            continue
+        } else if action == 1u8 {
+            out.push(Segment { mode: .Numeric, begin, end: i })
+            begin = i
+        } else if action == 2u8 {
+            out.push(Segment { mode: .Alphanumeric, begin, end: i })
+            begin = i
+        } else if action == 3u8 {
+            out.push(Segment { mode: .Byte, begin, end: i })
+            begin = i
+        } else if action == 4u8 {
+            out.push(Segment { mode: .Kanji, begin, end: i })
+            begin = i
+        } else {
+            // KanjiAndSingleByte
+            let next_begin: u64 = i - 1u64
+            if begin == next_begin {
+                out.push(Segment { mode: .Byte, begin, end: i })
+                begin = i
+            } else {
+                out.push(Segment { mode: .Kanji, begin, end: next_begin })
+                out.push(Segment { mode: .Byte, begin: next_begin, end: i })
+                begin = i
+            }
+        }
+    }
+    out
+}
+
+/// Optimize a sequence of segments for `version` by greedily merging adjacent segments
+/// whenever the merged segment is at least as compact as keeping them separate.
+pub fn optimize_segments(segments: [Segment], version: Version) -> Vec<Segment> {
+    if segments.len() == 0u64 {
+        return []
+    }
+    let out: Vec<Segment> = []
+    let cur: Segment = segments[0]
+    let cur_size: u64 = cur.encoded_len(version)
+
+    for i in 1u64..segments.len() {
+        let seg: Segment = segments[i]
+        let seg_size: u64 = seg.encoded_len(version)
+        let merged: Segment = Segment {
+            mode: cur.mode.max_mode(seg.mode),
+            begin: cur.begin,
+            end: seg.end,
+        }
+        let merged_size: u64 = merged.encoded_len(version)
+        if cur_size + seg_size >= merged_size {
+            cur = merged
+            cur_size = merged_size
+        } else {
+            out.push(cur)
+            cur = seg
+            cur_size = seg_size
+        }
+    }
+    out.push(cur)
+    out
+}
+
+/// Total encoded bit length across all segments in `version`.
+pub fn total_encoded_len(segments: [Segment], version: Version) -> u64 {
+    let total: u64 = 0u64
+    for seg in segments {
+        total += seg.encoded_len(version)
+    }
+    total
+}

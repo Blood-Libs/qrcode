@@ -1,0 +1,1058 @@
+/// Pure Blood 1D Barcode encoders, decoders/verifiers, and SVG/text renderers:
+/// - **Code 128** (ISO/IEC 15417 — Sets A/B/C with optimal DP auto-switching and mod-103 checksum)
+/// - **EAN-13 / EAN-8 / UPC-A** (ISO/IEC 15420 — L/G/R parity encoding, guard bars, check digit)
+namespace qrcode.barcode
+
+/// Errors returned while encoding or decoding a 1D barcode.
+@derive(Copy, Eq, Show)
+pub enum BarcodeError {
+    /// Input string or byte slice was empty.
+    EmptyInput,
+    /// Input contained a byte outside the allowed alphabet at offset `at`.
+    InvalidCharacter { byte: u8, at: u64 },
+    /// Input length did not match the barcode format requirements.
+    InvalidLength { expected: u64, actual: u64 },
+    /// Provided check digit disagreed with the ISO/IEC 15420 computed check digit.
+    InvalidCheckDigit { expected: u8, actual: u8 },
+    /// Encoded bar pattern failed structural, guard-bar, or checksum verification.
+    InvalidBarcodeData,
+}
+
+/// Format a `BarcodeError` into a concise human-readable diagnostic message.
+pub fn BarcodeError.format(e: BarcodeError) -> str {
+    match e {
+        .EmptyInput => "barcode input must not be empty",
+        .InvalidCharacter { byte, at } => "invalid barcode byte ${byte} at index ${at}",
+        .InvalidLength { expected, actual } =>
+            "invalid barcode length: expected ${expected}, got ${actual}",
+        .InvalidCheckDigit { expected, actual } =>
+            "invalid check digit: expected ${expected}, got ${actual}",
+        .InvalidBarcodeData => "invalid barcode module pattern or checksum",
+    }
+}
+
+/// 1D barcode symbology.
+@derive(Copy, Eq, Show)
+pub enum BarcodeKind {
+    /// ISO/IEC 15417 Code 128 (Sets A, B, and C).
+    Code128,
+    /// ISO/IEC 15420 EAN-13 (13 digits, 95 modules).
+    Ean13,
+    /// ISO/IEC 15420 EAN-8 (8 digits, 67 modules).
+    Ean8,
+    /// ISO/IEC 15420 UPC-A (12 digits, 95 modules).
+    UpcA,
+}
+
+/// Configuration options for rendering a 1D `Barcode` as SVG.
+@derive(Eq, Show)
+pub struct BarcodeSvgOptions {
+    /// Pixel width of one narrow bar (`X`-dimension, default `2`).
+    pub module_width: u64 = 2u64,
+    /// Bar height in pixels (default `80`).
+    pub height: u64 = 80u64,
+    /// Quiet zone in modules on the left and right edges (default `10`).
+    pub quiet_zone: u64 = 10u64,
+    /// Bar foreground color (default `"#000000"`).
+    pub dark_color: str = "#000000",
+    /// Background color (default `"#ffffff"`).
+    pub light_color: str = "#ffffff",
+    /// Render the human-readable text label centered underneath the bars (default `false`).
+    pub show_text: bool = false,
+    /// Include the XML declaration header (default `true`).
+    pub include_xml_header: bool = true,
+}
+
+/// Default SVG options for 1D barcodes.
+pub fn BarcodeSvgOptions.default() -> BarcodeSvgOptions {
+    BarcodeSvgOptions {}
+}
+
+/// An encoded 1D barcode holding its module sequence, codewords, and human-readable text.
+@derive(Eq)
+pub struct Barcode {
+    priv kind: BarcodeKind,
+    priv modules: Vec<bool>,
+    priv text: str,
+    priv codewords: Vec<u8>,
+}
+
+/// Barcode symbology kind.
+pub fn Barcode.kind(b: Barcode) -> BarcodeKind {
+    b.kind
+}
+
+/// Borrow the 1D bar/space module slice (`true` = dark bar, `false` = light space).
+pub fn Barcode.modules(b: Barcode) -> [bool] {
+    b.modules.view_of()
+}
+
+/// Total number of modules (excluding quiet zone).
+pub fn Barcode.module_count(b: Barcode) -> u64 {
+    b.modules.len()
+}
+
+/// Module state at index `i` (`true` = bar, `false` = space).
+pub fn Barcode.at(b: Barcode, i: u64) -> bool {
+    b.modules[i]
+}
+
+/// Human-readable label (for EAN/UPC includes the computed/validated check digit).
+pub fn Barcode.text(b: Barcode) -> str {
+    b.text.clone()
+}
+
+/// Encoded symbol values (Code 128 codewords incl. Start/Check/Stop; EAN/UPC decimal digits).
+pub fn Barcode.codewords(b: Barcode) -> [u8] {
+    b.codewords.view_of()
+}
+
+/// Render the barcode as single-line ASCII (`|` for bar, ` ` for space).
+pub fn Barcode.to_ascii(b: Barcode) -> str {
+    let out: std.text.Builder = std.text.Builder.with_capacity(b.modules.len())
+    for m in b.modules {
+        out.push_byte(if m { '|' } else { ' ' })
+    }
+    out.finish()
+}
+
+/// Render the barcode using full-block Unicode characters (`█` for bar, ` ` for space).
+pub fn Barcode.to_unicode(b: Barcode) -> str {
+    let out: std.text.Builder = std.text.Builder.with_capacity(b.modules.len() * 3u64)
+    for m in b.modules {
+        if m {
+            out.push_str("\u{2588}")
+        } else {
+            out.push_byte(' ')
+        }
+    }
+    out.finish()
+}
+
+priv fn push_xml_escaped(mut b: std.text.Builder, s: str) {
+    let bytes: [u8] = s
+    for i in 0u64..bytes.len() {
+        let ch: u8 = bytes[i]
+        if ch == 0x26u8 {
+            b.push_str("&amp;")
+        } else if ch == 0x3cu8 {
+            b.push_str("&lt;")
+        } else if ch == 0x3eu8 {
+            b.push_str("&gt;")
+        } else if ch == 0x22u8 {
+            b.push_str("&quot;")
+        } else if ch == 0x27u8 {
+            b.push_str("&apos;")
+        } else if ch >= 0x20u8 && ch <= 0x7eu8 {
+            b.push_byte(ch)
+        }
+    }
+}
+
+/// Whether module `i` belongs to a long guard bar for EAN-13, EAN-8, or UPC-A when `show_text` is set.
+priv fn is_ean_guard_module(kind: BarcodeKind, i: u64) -> bool {
+    match kind {
+        .Code128 => false,
+        .Ean13 => i < 3u64 || (i >= 45u64 && i < 50u64) || i >= 92u64,
+        .UpcA => i < 10u64 || (i >= 45u64 && i < 50u64) || i >= 85u64,
+        .Ean8 => i < 3u64 || (i >= 31u64 && i < 36u64) || i >= 64u64,
+    }
+}
+
+/// Render `b` into a crisp, compact SVG using `std.text.Builder` (zero per-module allocations).
+pub fn Barcode.to_svg(b: Barcode, opts: BarcodeSvgOptions) -> str {
+    let mw: u64 = if opts.module_width == 0u64 { 1u64 } else { opts.module_width }
+    let bar_h: u64 = if opts.height == 0u64 { 1u64 } else { opts.height }
+    let qz: u64 = opts.quiet_zone
+    let n: u64 = b.modules.len()
+    let total_w: u64 = (n + 2u64 * qz) * mw
+    let guard_extra: u64 = if opts.show_text { 8u64 } else { 0u64 }
+    let text_area: u64 = if opts.show_text { 20u64 } else { 0u64 }
+    let total_h: u64 = bar_h + text_area
+
+    let out: std.text.Builder = std.text.Builder.with_capacity(256u64 + n * 16u64)
+    if opts.include_xml_header {
+        out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>")
+    }
+    out.push_str("<svg xmlns=\"http://www.w3.org/2000/svg\" version=\"1.1\" width=\"")
+    out.push_u64(total_w)
+    out.push_str("\" height=\"")
+    out.push_u64(total_h)
+    out.push_str("\" viewBox=\"0 0 ")
+    out.push_u64(total_w)
+    out.push_byte(' ')
+    out.push_u64(total_h)
+    out.push_str("\" shape-rendering=\"crispEdges\"><path d=\"M0 0h")
+    out.push_u64(total_w)
+    out.push_byte('v')
+    out.push_u64(total_h)
+    out.push_str("H0z\" fill=\"")
+    out.push_str(opts.light_color)
+    out.push_str("\"/><path fill=\"")
+    out.push_str(opts.dark_color)
+    out.push_str("\" d=\"")
+
+    let i: u64 = 0u64
+    while i < n {
+        if !b.modules[i] {
+            i += 1u64
+            continue
+        }
+        let guard_here: bool = opts.show_text && is_ean_guard_module(b.kind, i)
+        let start: u64 = i
+        while i < n && b.modules[i] && (opts.show_text && is_ean_guard_module(b.kind, i)) == guard_here {
+            i += 1u64
+        }
+        let px_x: u64 = (start + qz) * mw
+        let run_w: u64 = (i - start) * mw
+        let h_here: u64 = if guard_here { bar_h + guard_extra } else { bar_h }
+        out.push_byte('M')
+        out.push_u64(px_x)
+        out.push_str(" 0h")
+        out.push_u64(run_w)
+        out.push_byte('v')
+        out.push_u64(h_here)
+        out.push_str("h-")
+        out.push_u64(run_w)
+        out.push_byte('z')
+    }
+
+    out.push_str("\"/>")
+    if opts.show_text {
+        let cx: u64 = total_w / 2u64
+        let ty: u64 = bar_h + 15u64
+        out.push_str("<text x=\"")
+        out.push_u64(cx)
+        out.push_str("\" y=\"")
+        out.push_u64(ty)
+        out.push_str("\" text-anchor=\"middle\" font-family=\"monospace\" font-size=\"14\" fill=\"")
+        out.push_str(opts.dark_color)
+        out.push_str("\">")
+        push_xml_escaped(mut out, b.text)
+        out.push_str("</text>")
+    }
+    out.push_str("</svg>")
+    out.finish()
+}
+
+// -----------------------------------------------------------------------------
+// Code 128 (ISO/IEC 15417)
+// -----------------------------------------------------------------------------
+
+/// Code 128 special codeword values.
+pub const CODE128_SHIFT: u8 = 98u8
+pub const CODE128_CODE_C: u8 = 99u8
+pub const CODE128_CODE_B: u8 = 100u8
+pub const CODE128_CODE_A: u8 = 101u8
+pub const CODE128_FNC1: u8 = 102u8
+pub const CODE128_START_A: u8 = 103u8
+pub const CODE128_START_B: u8 = 104u8
+pub const CODE128_START_C: u8 = 105u8
+pub const CODE128_STOP: u8 = 106u8
+
+/// ISO/IEC 15417 symbol bit patterns (`0..=105` are 11-bit MSB-first; `106` Stop is 13-bit).
+pub const CODE128_PATTERNS: [u16; 107] = [
+    0x06ccu16, 0x066cu16, 0x0666u16, 0x0498u16, 0x048cu16, 0x044cu16, 0x04c8u16, 0x04c4u16,
+    0x0464u16, 0x0648u16, 0x0644u16, 0x0624u16, 0x059cu16, 0x04dcu16, 0x04ceu16, 0x05ccu16,
+    0x04ecu16, 0x04e6u16, 0x0672u16, 0x065cu16, 0x064eu16, 0x06e4u16, 0x0674u16, 0x076eu16,
+    0x074cu16, 0x072cu16, 0x0726u16, 0x0764u16, 0x0734u16, 0x0732u16, 0x06d8u16, 0x06c6u16,
+    0x0636u16, 0x0518u16, 0x0458u16, 0x0446u16, 0x0588u16, 0x0468u16, 0x0462u16, 0x0688u16,
+    0x0628u16, 0x0622u16, 0x05b8u16, 0x058eu16, 0x046eu16, 0x05d8u16, 0x05c6u16, 0x0476u16,
+    0x0776u16, 0x068eu16, 0x062eu16, 0x06e8u16, 0x06e2u16, 0x06eeu16, 0x0758u16, 0x0746u16,
+    0x0716u16, 0x0768u16, 0x0762u16, 0x071au16, 0x077au16, 0x0642u16, 0x078au16, 0x0530u16,
+    0x050cu16, 0x04b0u16, 0x0486u16, 0x042cu16, 0x0426u16, 0x0590u16, 0x0584u16, 0x04d0u16,
+    0x04c2u16, 0x0434u16, 0x0432u16, 0x0612u16, 0x0650u16, 0x07bau16, 0x0614u16, 0x047au16,
+    0x053cu16, 0x04bcu16, 0x049eu16, 0x05e4u16, 0x04f4u16, 0x04f2u16, 0x07a4u16, 0x0794u16,
+    0x0792u16, 0x06deu16, 0x06f6u16, 0x07b6u16, 0x0578u16, 0x051eu16, 0x045eu16, 0x05e8u16,
+    0x05e2u16, 0x07a8u16, 0x07a2u16, 0x05deu16, 0x05eeu16, 0x075eu16, 0x07aeu16, 0x0684u16,
+    0x0690u16, 0x069cu16, 0x18ebu16,
+]
+
+priv fn is_ascii_digit(b: u8) -> bool {
+    b >= 0x30u8 && b <= 0x39u8
+}
+
+priv fn code128_a_val(b: u8) -> u8 {
+    if b < 0x20u8 { b + 64u8 } else { b - 32u8 }
+}
+
+priv fn code128_b_val(b: u8) -> u8 {
+    b - 32u8
+}
+
+/// Compute the ISO/IEC 15417 modulo-103 check character for `codewords` (starting with Start A/B/C).
+pub fn code128_checksum(codewords: [u8]) -> u8 {
+    if codewords.len() == 0u64 {
+        return 0u8
+    }
+    let acc: u64 = codewords[0].to_u64()
+    for i in 1u64..codewords.len() {
+        acc += i * codewords[i].to_u64()
+    }
+    (acc % 103u64).to_u8()
+}
+
+priv fn build_code128_barcode(move codewords: Vec<u8>, move text: str) -> Barcode {
+    let check: u8 = code128_checksum(codewords.view_of())
+    codewords.push(check)
+    codewords.push(CODE128_STOP)
+
+    let n_cw: u64 = codewords.len()
+    let modules: Vec<bool> = Vec.with_capacity((n_cw - 1u64) * 11u64 + 13u64)
+    for i in 0u64..n_cw {
+        let cw: u8 = codewords[i]
+        let pat: u16 = CODE128_PATTERNS[cw.to_u64()]
+        let width: u64 = if cw == CODE128_STOP { 13u64 } else { 11u64 }
+        for b in 0u64..width {
+            let sh: u16 = (width - 1u64 - b).to_u16()
+            modules.push(((pat >> sh) & 1u16) != 0u16)
+        }
+    }
+    Barcode { kind: .Code128, modules: move modules, text: move text, codewords: move codewords }
+}
+
+/// Encode ASCII `data` (`0x00..=0x7F`) in Code 128 using exact dynamic programming across Sets A, B, and C
+/// (including `SHIFT` and automatic Code C digit-pair compression) for minimum symbol width.
+pub fn code128(data: str) -> Barcode fails { BarcodeError } {
+    let bytes: [u8] = data
+    let n: u64 = bytes.len()
+    if n == 0u64 {
+        fail .EmptyInput
+    }
+    for i in 0u64..n {
+        if bytes[i] > 0x7fu8 {
+            fail .InvalidCharacter { byte: bytes[i], at: i }
+        }
+    }
+
+    // States: 0 = Set A, 1 = Set B, 2 = Set C.
+    // Choice codes at `(i, s)`:
+    //   1 = emit 1 byte in A, next state A
+    //   2 = emit 1 byte in B, next state B
+    //   3 = emit 2 digits in C, next state C
+    //   4 = SHIFT + B-byte (from A), stay in A
+    //   5 = CODE_B + B-byte (from A or C), go to B
+    //   6 = CODE_C + 2 digits (from A or B), go to C
+    //   7 = SHIFT + A-byte (from B), stay in B
+    //   8 = CODE_A + A-byte (from B or C), go to A
+    let inf: u64 = 1_000_000_000u64
+    let slots: u64 = (n + 1u64) * 3u64
+    let dp: Vec<u64> = Vec.filled<u64>(slots, inf)
+    let choice: Vec<u8> = Vec.filled<u8>(slots, 0u8)
+
+    dp[n * 3u64 + 0u64] = 0u64
+    dp[n * 3u64 + 1u64] = 0u64
+    dp[n * 3u64 + 2u64] = 0u64
+
+    loop (i: u64 = n) {
+        if i == 0u64 {
+            break
+        }
+        let pos: u64 = i - 1u64
+        let ch: u8 = bytes[pos]
+        let ok_a: bool = ch <= 0x5fu8
+        let ok_b: bool = ch >= 0x20u8
+        let ok_c: bool = pos + 2u64 <= n && is_ascii_digit(ch) && is_ascii_digit(bytes[pos + 1u64])
+
+        let base_cur: u64 = pos * 3u64
+        let base_next1: u64 = (pos + 1u64) * 3u64
+        let base_next2: u64 = if ok_c { (pos + 2u64) * 3u64 } else { 0u64 }
+
+        // State 0 (Set A)
+        let best_a: u64 = inf
+        let ch_a: u8 = 0u8
+        if ok_a {
+            let cost: u64 = 1u64 + dp[base_next1 + 0u64]
+            if cost < best_a { best_a = cost; ch_a = 1u8 }
+        }
+        if ok_c {
+            let cost: u64 = 2u64 + dp[base_next2 + 2u64]
+            if cost < best_a { best_a = cost; ch_a = 6u8 }
+        }
+        if ok_b {
+            let c_shift: u64 = 2u64 + dp[base_next1 + 0u64]
+            if c_shift < best_a { best_a = c_shift; ch_a = 4u8 }
+            let c_sw: u64 = 2u64 + dp[base_next1 + 1u64]
+            if c_sw < best_a { best_a = c_sw; ch_a = 5u8 }
+        }
+        dp[base_cur + 0u64] = best_a
+        choice[base_cur + 0u64] = ch_a
+
+        // State 1 (Set B)
+        let best_b: u64 = inf
+        let ch_b: u8 = 0u8
+        if ok_b {
+            let cost: u64 = 1u64 + dp[base_next1 + 1u64]
+            if cost < best_b { best_b = cost; ch_b = 2u8 }
+        }
+        if ok_c {
+            let cost: u64 = 2u64 + dp[base_next2 + 2u64]
+            if cost < best_b { best_b = cost; ch_b = 6u8 }
+        }
+        if ok_a {
+            let c_shift: u64 = 2u64 + dp[base_next1 + 1u64]
+            if c_shift < best_b { best_b = c_shift; ch_b = 7u8 }
+            let c_sw: u64 = 2u64 + dp[base_next1 + 0u64]
+            if c_sw < best_b { best_b = c_sw; ch_b = 8u8 }
+        }
+        dp[base_cur + 1u64] = best_b
+        choice[base_cur + 1u64] = ch_b
+
+        // State 2 (Set C)
+        let best_c: u64 = inf
+        let ch_c: u8 = 0u8
+        if ok_c {
+            let cost: u64 = 1u64 + dp[base_next2 + 2u64]
+            if cost < best_c { best_c = cost; ch_c = 3u8 }
+        }
+        if ok_b {
+            let cost: u64 = 2u64 + dp[base_next1 + 1u64]
+            if cost < best_c { best_c = cost; ch_c = 5u8 }
+        }
+        if ok_a {
+            let cost: u64 = 2u64 + dp[base_next1 + 0u64]
+            if cost < best_c { best_c = cost; ch_c = 8u8 }
+        }
+        dp[base_cur + 2u64] = best_c
+        choice[base_cur + 2u64] = ch_c
+
+        continue(pos)
+    }
+
+    // Choose initial code set (prefer B, then C, then A on ties).
+    let start_state: u64 = 1u64
+    let best_start: u64 = dp[1]
+    if dp[2] < best_start {
+        best_start = dp[2]
+        start_state = 2u64
+    }
+    if dp[0] < best_start {
+        start_state = 0u64
+    }
+
+    let cws: Vec<u8> = Vec.with_capacity(dp[start_state] + 3u64)
+    let start_cw: u8 = if start_state == 0u64 {
+        CODE128_START_A
+    } else if start_state == 1u64 {
+        CODE128_START_B
+    } else {
+        CODE128_START_C
+    }
+    cws.push(start_cw)
+
+    let pos: u64 = 0u64
+    let st: u64 = start_state
+    while pos < n {
+        let act: u8 = choice[pos * 3u64 + st]
+        if act == 1u8 {
+            cws.push(code128_a_val(bytes[pos]))
+            pos += 1u64
+            st = 0u64
+        } else if act == 2u8 {
+            cws.push(code128_b_val(bytes[pos]))
+            pos += 1u64
+            st = 1u64
+        } else if act == 3u8 {
+            let pair: u8 = (bytes[pos] - 0x30u8) * 10u8 + (bytes[pos + 1u64] - 0x30u8)
+            cws.push(pair)
+            pos += 2u64
+            st = 2u64
+        } else if act == 4u8 {
+            cws.push(CODE128_SHIFT)
+            cws.push(code128_b_val(bytes[pos]))
+            pos += 1u64
+            st = 0u64
+        } else if act == 5u8 {
+            cws.push(CODE128_CODE_B)
+            cws.push(code128_b_val(bytes[pos]))
+            pos += 1u64
+            st = 1u64
+        } else if act == 6u8 {
+            cws.push(CODE128_CODE_C)
+            let pair: u8 = (bytes[pos] - 0x30u8) * 10u8 + (bytes[pos + 1u64] - 0x30u8)
+            cws.push(pair)
+            pos += 2u64
+            st = 2u64
+        } else if act == 7u8 {
+            cws.push(CODE128_SHIFT)
+            cws.push(code128_a_val(bytes[pos]))
+            pos += 1u64
+            st = 1u64
+        } else {
+            cws.push(CODE128_CODE_A)
+            cws.push(code128_a_val(bytes[pos]))
+            pos += 1u64
+            st = 0u64
+        }
+    }
+
+    build_code128_barcode(move cws, move data.clone())
+}
+
+/// Encode `data` strictly in Code 128 Set A (`0x00..=0x5F`).
+pub fn code128_a(data: str) -> Barcode fails { BarcodeError } {
+    let bytes: [u8] = data
+    if bytes.len() == 0u64 {
+        fail .EmptyInput
+    }
+    let cws: Vec<u8> = Vec.with_capacity(bytes.len() + 3u64)
+    cws.push(CODE128_START_A)
+    for i in 0u64..bytes.len() {
+        if bytes[i] > 0x5fu8 {
+            fail .InvalidCharacter { byte: bytes[i], at: i }
+        }
+        cws.push(code128_a_val(bytes[i]))
+    }
+    build_code128_barcode(move cws, move data.clone())
+}
+
+/// Encode `data` strictly in Code 128 Set B (printable ASCII `0x20..=0x7F`).
+pub fn code128_b(data: str) -> Barcode fails { BarcodeError } {
+    let bytes: [u8] = data
+    if bytes.len() == 0u64 {
+        fail .EmptyInput
+    }
+    let cws: Vec<u8> = Vec.with_capacity(bytes.len() + 3u64)
+    cws.push(CODE128_START_B)
+    for i in 0u64..bytes.len() {
+        if bytes[i] < 0x20u8 || bytes[i] > 0x7fu8 {
+            fail .InvalidCharacter { byte: bytes[i], at: i }
+        }
+        cws.push(code128_b_val(bytes[i]))
+    }
+    build_code128_barcode(move cws, move data.clone())
+}
+
+/// Encode an even-length string of decimal digits strictly in Code 128 Set C.
+pub fn code128_c(digits: str) -> Barcode fails { BarcodeError } {
+    let bytes: [u8] = digits
+    let n: u64 = bytes.len()
+    if n == 0u64 {
+        fail .EmptyInput
+    }
+    if (n & 1u64) != 0u64 {
+        fail .InvalidLength { expected: n + 1u64, actual: n }
+    }
+    let cws: Vec<u8> = Vec.with_capacity(n / 2u64 + 3u64)
+    cws.push(CODE128_START_C)
+    let i: u64 = 0u64
+    while i < n {
+        if !is_ascii_digit(bytes[i]) {
+            fail .InvalidCharacter { byte: bytes[i], at: i }
+        }
+        if !is_ascii_digit(bytes[i + 1u64]) {
+            fail .InvalidCharacter { byte: bytes[i + 1u64], at: i + 1u64 }
+        }
+        let pair: u8 = (bytes[i] - 0x30u8) * 10u8 + (bytes[i + 1u64] - 0x30u8)
+        cws.push(pair)
+        i += 2u64
+    }
+    build_code128_barcode(move cws, move digits.clone())
+}
+
+priv fn lookup_code128_symbol(bits: u16) -> Option<u8> {
+    for i in 0u64..106u64 {
+        if CODE128_PATTERNS[i] == bits {
+            return .Some(i.to_u8())
+        }
+    }
+    .None
+}
+
+/// Decode and verify a Code 128 module sequence back into its exact ASCII string
+/// (checking Stop pattern, symbol validity, and modulo-103 checksum).
+pub fn decode_code128_modules(modules: [bool]) -> str fails { BarcodeError } {
+    let n: u64 = modules.len()
+    if n < 35u64 || (n - 13u64) % 11u64 != 0u64 {
+        fail .InvalidBarcodeData
+    }
+    // Check 13-bit Stop symbol at the end.
+    let stop_bits: u16 = 0u16
+    for k in 0u64..13u64 {
+        stop_bits = (stop_bits << 1u16) | (if modules[n - 13u64 + k] { 1u16 } else { 0u16 })
+    }
+    if stop_bits != CODE128_PATTERNS[106] {
+        fail .InvalidBarcodeData
+    }
+
+    let sym_count: u64 = (n - 13u64) / 11u64
+    if sym_count < 3u64 {
+        fail .InvalidBarcodeData
+    }
+    let cws: Vec<u8> = Vec.with_capacity(sym_count)
+    for s in 0u64..sym_count {
+        let bits: u16 = 0u16
+        for k in 0u64..11u64 {
+            bits = (bits << 1u16) | (if modules[s * 11u64 + k] { 1u16 } else { 0u16 })
+        }
+        let .Some(cw) = lookup_code128_symbol(bits) else {
+            fail .InvalidBarcodeData
+        }
+        cws.push(cw)
+    }
+
+    let data_count: u64 = sym_count - 1u64
+    let expected_check: u8 = code128_checksum(cws.view_of()[0u64..data_count])
+    if cws[data_count] != expected_check {
+        fail .InvalidBarcodeData
+    }
+
+    // State: 0 = A, 1 = B, 2 = C
+    let st: u64 = if cws[0] == CODE128_START_A {
+        0u64
+    } else if cws[0] == CODE128_START_B {
+        1u64
+    } else if cws[0] == CODE128_START_C {
+        2u64
+    } else {
+        fail .InvalidBarcodeData
+    }
+
+    let out: std.text.Builder = std.text.Builder.with_capacity(data_count * 2u64)
+    let shifted: bool = false
+    for i in 1u64..data_count {
+        let cw: u8 = cws[i]
+        let eff_st: u64 = if shifted {
+            shifted = false
+            if st == 0u64 { 1u64 } else { 0u64 }
+        } else {
+            st
+        }
+
+        if eff_st == 2u64 {
+            if cw <= 99u8 {
+                let d1: u8 = cw / 10u8 + 0x30u8
+                let d2: u8 = cw % 10u8 + 0x30u8
+                out.push_byte(d1)
+                out.push_byte(d2)
+            } else if cw == CODE128_CODE_A {
+                st = 0u64
+            } else if cw == CODE128_CODE_B {
+                st = 1u64
+            } else if cw == CODE128_FNC1 {
+                continue
+            } else {
+                fail .InvalidBarcodeData
+            }
+        } else if eff_st == 0u64 {
+            if cw <= 63u8 {
+                out.push_byte(cw + 32u8)
+            } else if cw <= 95u8 {
+                out.push_byte(cw - 64u8)
+            } else if cw == CODE128_SHIFT {
+                shifted = true
+            } else if cw == CODE128_CODE_B {
+                st = 1u64
+            } else if cw == CODE128_CODE_C {
+                st = 2u64
+            } else if cw == CODE128_FNC1 {
+                continue
+            } else {
+                fail .InvalidBarcodeData
+            }
+        } else {
+            if cw <= 95u8 {
+                out.push_byte(cw + 32u8)
+            } else if cw == CODE128_SHIFT {
+                shifted = true
+            } else if cw == CODE128_CODE_A {
+                st = 0u64
+            } else if cw == CODE128_CODE_C {
+                st = 2u64
+            } else if cw == CODE128_FNC1 {
+                continue
+            } else {
+                fail .InvalidBarcodeData
+            }
+        }
+    }
+    out.finish()
+}
+
+// -----------------------------------------------------------------------------
+// EAN-13 / EAN-8 / UPC-A (ISO/IEC 15420)
+// -----------------------------------------------------------------------------
+
+/// 7-module L-code (odd parity) patterns for digits `0..=9`.
+pub const EAN_L_CODES: [u8; 10] = [
+    0x0du8, 0x19u8, 0x13u8, 0x3du8, 0x23u8,
+    0x31u8, 0x2fu8, 0x3bu8, 0x37u8, 0x0bu8,
+]
+
+/// 7-module G-code (even parity) patterns for digits `0..=9`.
+pub const EAN_G_CODES: [u8; 10] = [
+    0x27u8, 0x33u8, 0x1bu8, 0x21u8, 0x1du8,
+    0x39u8, 0x05u8, 0x11u8, 0x09u8, 0x17u8,
+]
+
+/// 7-module R-code (even parity, bitwise complement of L) patterns for digits `0..=9`.
+pub const EAN_R_CODES: [u8; 10] = [
+    0x72u8, 0x66u8, 0x6cu8, 0x42u8, 0x5cu8,
+    0x4eu8, 0x50u8, 0x44u8, 0x48u8, 0x74u8,
+]
+
+/// EAN-13 left-half parity table indexed by leading digit `0..=9` (`0` = L, `1` = G).
+pub const EAN13_PARITY: [[u8; 6]; 10] = [
+    [0u8, 0u8, 0u8, 0u8, 0u8, 0u8], // 0: LLLLLL
+    [0u8, 0u8, 1u8, 0u8, 1u8, 1u8], // 1: LLGLGG
+    [0u8, 0u8, 1u8, 1u8, 0u8, 1u8], // 2: LLGGLG
+    [0u8, 0u8, 1u8, 1u8, 1u8, 0u8], // 3: LLGGGL
+    [0u8, 1u8, 0u8, 0u8, 1u8, 1u8], // 4: LGLLGG
+    [0u8, 1u8, 1u8, 0u8, 0u8, 1u8], // 5: LGGLLG
+    [0u8, 1u8, 1u8, 1u8, 0u8, 0u8], // 6: LGGGLL
+    [0u8, 1u8, 0u8, 1u8, 0u8, 1u8], // 7: LGLGLG
+    [0u8, 1u8, 0u8, 1u8, 1u8, 0u8], // 8: LGLGGL
+    [0u8, 1u8, 1u8, 0u8, 1u8, 0u8], // 9: LGGLGL
+]
+
+priv fn parse_digits(s: str) -> Vec<u8> fails { BarcodeError } {
+    let bytes: [u8] = s
+    let n: u64 = bytes.len()
+    let out: Vec<u8> = Vec.with_capacity(n)
+    for i in 0u64..n {
+        if !is_ascii_digit(bytes[i]) {
+            fail .InvalidCharacter { byte: bytes[i], at: i }
+        }
+        out.push(bytes[i] - 0x30u8)
+    }
+    out
+}
+
+priv fn compute_gs1_check(digits: [u8], odd_weight_first: bool) -> u8 {
+    let sum: u64 = 0u64
+    for i in 0u64..digits.len() {
+        let is_even: bool = (i & 1u64) == 0u64
+        let w: u64 = if odd_weight_first {
+            if is_even { 3u64 } else { 1u64 }
+        } else {
+            if is_even { 1u64 } else { 3u64 }
+        }
+        sum += digits[i].to_u64() * w
+    }
+    ((10u64 - (sum % 10u64)) % 10u64).to_u8()
+}
+
+/// Compute the 13th EAN-13 check digit from a 12-digit payload string.
+pub fn ean13_check_digit(digits12: str) -> u8 fails { BarcodeError } {
+    let ds: Vec<u8> = parse_digits(digits12)?
+    if ds.len() != 12u64 {
+        fail .InvalidLength { expected: 12u64, actual: ds.len() }
+    }
+    compute_gs1_check(ds.view_of(), false)
+}
+
+/// Compute the 8th EAN-8 check digit from a 7-digit payload string.
+pub fn ean8_check_digit(digits7: str) -> u8 fails { BarcodeError } {
+    let ds: Vec<u8> = parse_digits(digits7)?
+    if ds.len() != 7u64 {
+        fail .InvalidLength { expected: 7u64, actual: ds.len() }
+    }
+    compute_gs1_check(ds.view_of(), true)
+}
+
+/// Compute the 12th UPC-A check digit from an 11-digit payload string.
+pub fn upca_check_digit(digits11: str) -> u8 fails { BarcodeError } {
+    let ds: Vec<u8> = parse_digits(digits11)?
+    if ds.len() != 11u64 {
+        fail .InvalidLength { expected: 11u64, actual: ds.len() }
+    }
+    compute_gs1_check(ds.view_of(), true)
+}
+
+priv fn verify_gs1_digits(s: str, expected_len: u64, odd_weight_first: bool) -> bool {
+    let bytes: [u8] = s
+    if bytes.len() != expected_len {
+        return false
+    }
+    let sum: u64 = 0u64
+    let payload_len: u64 = expected_len - 1u64
+    for i in 0u64..payload_len {
+        let b: u8 = bytes[i]
+        if !is_ascii_digit(b) {
+            return false
+        }
+        let is_even: bool = (i & 1u64) == 0u64
+        let w: u64 = if odd_weight_first {
+            if is_even { 3u64 } else { 1u64 }
+        } else {
+            if is_even { 1u64 } else { 3u64 }
+        }
+        sum += (b - 0x30u8).to_u64() * w
+    }
+    let last: u8 = bytes[payload_len]
+    if !is_ascii_digit(last) {
+        return false
+    }
+    let expected: u8 = ((10u64 - (sum % 10u64)) % 10u64).to_u8()
+    (last - 0x30u8) == expected
+}
+
+/// Return `true` iff `digits13` is 13 ASCII digits with a valid EAN-13 check digit.
+pub fn verify_ean13(digits13: str) -> bool {
+    verify_gs1_digits(digits13, 13u64, false)
+}
+
+/// Return `true` iff `digits8` is 8 ASCII digits with a valid EAN-8 check digit.
+pub fn verify_ean8(digits8: str) -> bool {
+    verify_gs1_digits(digits8, 8u64, true)
+}
+
+/// Return `true` iff `digits12` is 12 ASCII digits with a valid UPC-A check digit.
+pub fn verify_upca(digits12: str) -> bool {
+    verify_gs1_digits(digits12, 12u64, true)
+}
+
+priv fn push_7bits(mut modules: Vec<bool>, pat: u8) {
+    for k in 0u64..7u64 {
+        let sh: u8 = (6u64 - k).to_u8()
+        modules.push(((pat >> sh) & 1u8) != 0u8)
+    }
+}
+
+priv fn digits_to_str(digits: [u8]) -> str {
+    let b: std.text.Builder = std.text.Builder.with_capacity(digits.len())
+    for d in digits {
+        let ch: u8 = (d % 10u8) + 0x30u8
+        if ch < 128u8 {
+            b.push_byte(ch)
+        }
+    }
+    b.finish()
+}
+
+/// Encode an **EAN-13** barcode (accepts 12 digits and appends check digit, or 13 digits and validates it).
+pub fn ean13(input: str) -> Barcode fails { BarcodeError } {
+    let ds: Vec<u8> = parse_digits(input)?
+    let n: u64 = ds.len()
+    if n == 12u64 {
+        let ck: u8 = compute_gs1_check(ds.view_of(), false)
+        ds.push(ck)
+    } else if n == 13u64 {
+        let expected: u8 = compute_gs1_check(ds.view_of()[0u64..12u64], false)
+        if ds[12] != expected {
+            fail .InvalidCheckDigit { expected, actual: ds[12] }
+        }
+    } else {
+        fail .InvalidLength { expected: 13u64, actual: n }
+    }
+
+    let modules: Vec<bool> = Vec.with_capacity(95u64)
+    // Start guard: 101
+    modules.push(true)
+    modules.push(false)
+    modules.push(true)
+
+    let parity: [u8; 6] = EAN13_PARITY[ds[0].to_u64()]
+    for i in 0u64..6u64 {
+        let d: u64 = ds[i + 1u64].to_u64()
+        let pat: u8 = if parity[i] == 0u8 { EAN_L_CODES[d] } else { EAN_G_CODES[d] }
+        push_7bits(mut modules, pat)
+    }
+
+    // Center guard: 01010
+    modules.push(false)
+    modules.push(true)
+    modules.push(false)
+    modules.push(true)
+    modules.push(false)
+
+    for i in 7u64..13u64 {
+        push_7bits(mut modules, EAN_R_CODES[ds[i].to_u64()])
+    }
+
+    // End guard: 101
+    modules.push(true)
+    modules.push(false)
+    modules.push(true)
+
+    let label: str = digits_to_str(ds.view_of())
+    Barcode { kind: .Ean13, modules: move modules, text: label, codewords: move ds }
+}
+
+/// Encode an **EAN-8** barcode (accepts 7 digits and appends check digit, or 8 digits and validates it).
+pub fn ean8(input: str) -> Barcode fails { BarcodeError } {
+    let ds: Vec<u8> = parse_digits(input)?
+    let n: u64 = ds.len()
+    if n == 7u64 {
+        let ck: u8 = compute_gs1_check(ds.view_of(), true)
+        ds.push(ck)
+    } else if n == 8u64 {
+        let expected: u8 = compute_gs1_check(ds.view_of()[0u64..7u64], true)
+        if ds[7] != expected {
+            fail .InvalidCheckDigit { expected, actual: ds[7] }
+        }
+    } else {
+        fail .InvalidLength { expected: 8u64, actual: n }
+    }
+
+    let modules: Vec<bool> = Vec.with_capacity(67u64)
+    modules.push(true)
+    modules.push(false)
+    modules.push(true)
+
+    for i in 0u64..4u64 {
+        push_7bits(mut modules, EAN_L_CODES[ds[i].to_u64()])
+    }
+
+    modules.push(false)
+    modules.push(true)
+    modules.push(false)
+    modules.push(true)
+    modules.push(false)
+
+    for i in 4u64..8u64 {
+        push_7bits(mut modules, EAN_R_CODES[ds[i].to_u64()])
+    }
+
+    modules.push(true)
+    modules.push(false)
+    modules.push(true)
+
+    let label: str = digits_to_str(ds.view_of())
+    Barcode { kind: .Ean8, modules: move modules, text: label, codewords: move ds }
+}
+
+/// Encode a **UPC-A** barcode (accepts 11 digits and appends check digit, or 12 digits and validates it).
+/// Structurally identical to EAN-13 with leading implicit digit `0` (all left digits L-coded).
+pub fn upca(input: str) -> Barcode fails { BarcodeError } {
+    let ds: Vec<u8> = parse_digits(input)?
+    let n: u64 = ds.len()
+    if n == 11u64 {
+        let ck: u8 = compute_gs1_check(ds.view_of(), true)
+        ds.push(ck)
+    } else if n == 12u64 {
+        let expected: u8 = compute_gs1_check(ds.view_of()[0u64..11u64], true)
+        if ds[11] != expected {
+            fail .InvalidCheckDigit { expected, actual: ds[11] }
+        }
+    } else {
+        fail .InvalidLength { expected: 12u64, actual: n }
+    }
+
+    let modules: Vec<bool> = Vec.with_capacity(95u64)
+    modules.push(true)
+    modules.push(false)
+    modules.push(true)
+
+    for i in 0u64..6u64 {
+        push_7bits(mut modules, EAN_L_CODES[ds[i].to_u64()])
+    }
+
+    modules.push(false)
+    modules.push(true)
+    modules.push(false)
+    modules.push(true)
+    modules.push(false)
+
+    for i in 6u64..12u64 {
+        push_7bits(mut modules, EAN_R_CODES[ds[i].to_u64()])
+    }
+
+    modules.push(true)
+    modules.push(false)
+    modules.push(true)
+
+    let label: str = digits_to_str(ds.view_of())
+    Barcode { kind: .UpcA, modules: move modules, text: label, codewords: move ds }
+}
+
+priv fn read_7bits(modules: [bool], at: u64) -> u8 {
+    let v: u8 = 0u8
+    for k in 0u64..7u64 {
+        v = (v << 1u8) | (if modules[at + k] { 1u8 } else { 0u8 })
+    }
+    v
+}
+
+priv fn lookup_ean_lg(pat: u8) -> Option<(u8, u8)> {
+    for d in 0u64..10u64 {
+        if EAN_L_CODES[d] == pat {
+            return .Some((d.to_u8(), 0u8))
+        }
+        if EAN_G_CODES[d] == pat {
+            return .Some((d.to_u8(), 1u8))
+        }
+    }
+    .None
+}
+
+priv fn lookup_ean_r(pat: u8) -> Option<u8> {
+    for d in 0u64..10u64 {
+        if EAN_R_CODES[d] == pat {
+            return .Some(d.to_u8())
+        }
+    }
+    .None
+}
+
+/// Decode and verify an EAN-13 (95 modules -> 13 digits) or EAN-8 (67 modules -> 8 digits) module slice.
+/// Note: a UPC-A barcode decodes as its equivalent 13-digit EAN-13 beginning with `'0'`.
+pub fn decode_ean_modules(modules: [bool]) -> str fails { BarcodeError } {
+    let n: u64 = modules.len()
+    if n == 95u64 {
+        if !(modules[0] && !modules[1] && modules[2]) { fail .InvalidBarcodeData }
+        if !(!modules[45] && modules[46] && !modules[47] && modules[48] && !modules[49]) {
+            fail .InvalidBarcodeData
+        }
+        if !(modules[92] && !modules[93] && modules[94]) { fail .InvalidBarcodeData }
+
+        let parity: [u8; 6] = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+        let ds: Vec<u8> = Vec.with_capacity(13u64)
+        ds.push(0u8) // placeholder for first digit
+        for i in 0u64..6u64 {
+            let pat: u8 = read_7bits(modules, 3u64 + i * 7u64)
+            let .Some(pair) = lookup_ean_lg(pat) else { fail .InvalidBarcodeData }
+            ds.push(pair.0)
+            parity[i] = pair.1
+        }
+        let first_digit: u8 = for f in 0u64..10u64 {
+            let row: [u8; 6] = EAN13_PARITY[f]
+            if row[0] == parity[0] && row[1] == parity[1] && row[2] == parity[2]
+                && row[3] == parity[3] && row[4] == parity[4] && row[5] == parity[5]
+            {
+                break f.to_u8()
+            }
+        } else {
+            fail .InvalidBarcodeData
+        }
+        ds[0] = first_digit
+        for i in 0u64..6u64 {
+            let pat: u8 = read_7bits(modules, 50u64 + i * 7u64)
+            let .Some(d) = lookup_ean_r(pat) else { fail .InvalidBarcodeData }
+            ds.push(d)
+        }
+        let label: str = digits_to_str(ds.view_of())
+        if !verify_ean13(label) {
+            fail .InvalidBarcodeData
+        }
+        label
+    } else if n == 67u64 {
+        if !(modules[0] && !modules[1] && modules[2]) { fail .InvalidBarcodeData }
+        if !(!modules[31] && modules[32] && !modules[33] && modules[34] && !modules[35]) {
+            fail .InvalidBarcodeData
+        }
+        if !(modules[64] && !modules[65] && modules[66]) { fail .InvalidBarcodeData }
+
+        let ds: Vec<u8> = Vec.with_capacity(8u64)
+        for i in 0u64..4u64 {
+            let pat: u8 = read_7bits(modules, 3u64 + i * 7u64)
+            let .Some(pair) = lookup_ean_lg(pat) else { fail .InvalidBarcodeData }
+            if pair.1 != 0u8 {
+                fail .InvalidBarcodeData
+            }
+            ds.push(pair.0)
+        }
+        for i in 0u64..4u64 {
+            let pat: u8 = read_7bits(modules, 36u64 + i * 7u64)
+            let .Some(d) = lookup_ean_r(pat) else { fail .InvalidBarcodeData }
+            ds.push(d)
+        }
+        let label: str = digits_to_str(ds.view_of())
+        if !verify_ean8(label) {
+            fail .InvalidBarcodeData
+        }
+        label
+    } else {
+        fail .InvalidBarcodeData
+    }
+}

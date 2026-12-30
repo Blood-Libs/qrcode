@@ -1,0 +1,338 @@
+/// Core types for ISO/IEC 18004 QR Code and Micro QR Code encoding.
+namespace qrcode
+
+/// Errors returned while constructing or validating a QR Code.
+@derive(Copy, Eq, Show)
+pub enum QrError {
+    /// The input data exceeds the capacity of the requested (or maximum) QR version.
+    DataTooLong,
+    /// The version number or `(Version, EcLevel)` combination is invalid.
+    InvalidVersion,
+    /// A mode or ECI/FNC1 indicator is unsupported by the target QR version (e.g., Micro QR).
+    UnsupportedCharacterSet,
+    /// An ECI designator was outside the valid range `0..=999_999`.
+    InvalidEciDesignator,
+    /// Input contained a byte invalid for the explicitly chosen mode (Numeric, Alphanumeric, Kanji).
+    InvalidCharacter,
+    /// Extracted matrix metadata or Reed-Solomon check failed verification.
+    VerificationFailed,
+}
+
+/// Format a `QrError` as a concise diagnostic string.
+pub fn QrError.format(e: QrError) -> str {
+    match e {
+        .DataTooLong => "data too long for QR code capacity",
+        .InvalidVersion => "invalid QR code version or error correction level combination",
+        .UnsupportedCharacterSet => "character set or mode not supported by this QR code version",
+        .InvalidEciDesignator => "invalid ECI designator (must be in 0..=999999)",
+        .InvalidCharacter => "character not permitted in selected encoding mode",
+        .VerificationFailed => "QR code matrix or Reed-Solomon verification failed",
+    }
+}
+
+/// Module color in a QR Code matrix.
+@derive(Copy, Eq, Show)
+pub enum Color {
+    /// White / background module (`0`).
+    Light,
+    /// Black / foreground module (`1`).
+    Dark,
+}
+
+/// True iff the module color is `Color.Dark`.
+pub fn Color.is_dark(c: Color) -> bool {
+    match c {
+        .Dark => true,
+        .Light => false,
+    }
+}
+
+/// Invert `Color.Light` <-> `Color.Dark`.
+pub fn Color.invert(c: Color) -> Color {
+    match c {
+        .Light => .Dark,
+        .Dark => .Light,
+    }
+}
+
+/// Select `dark` when `c` is `Color.Dark`, otherwise `light`.
+pub fn Color.select<T>(c: Color, move dark: T, move light: T) -> T {
+    match c {
+        .Dark => move dark,
+        .Light => move light,
+    }
+}
+
+/// Error correction level specified by ISO/IEC 18004.
+@derive(Copy, Eq, Ord, Show)
+pub enum EcLevel {
+    /// Low (~7% recovery).
+    L,
+    /// Medium (~15% recovery, default).
+    M,
+    /// Quartile (~25% recovery).
+    Q,
+    /// High (~30% recovery).
+    H,
+}
+
+/// Table column index for `EcLevel` (`L=0, M=1, Q=2, H=3`).
+pub fn EcLevel.index(level: EcLevel) -> u64 {
+    match level {
+        .L => 0u64,
+        .M => 1u64,
+        .Q => 2u64,
+        .H => 3u64,
+    }
+}
+
+/// 2-bit format indicator value for Normal QR codes (`L=01, M=00, Q=11, H=10`).
+pub fn EcLevel.format_bits(level: EcLevel) -> u16 {
+    match level {
+        .L => 1u16,
+        .M => 0u16,
+        .Q => 3u16,
+        .H => 2u16,
+    }
+}
+
+/// Decode a 2-bit Normal QR format EC indicator back into `EcLevel`.
+pub fn EcLevel.from_format_bits(bits: u16) -> Option<EcLevel> {
+    match bits {
+        0u16 => .Some(.M),
+        1u16 => .Some(.L),
+        2u16 => .Some(.H),
+        3u16 => .Some(.Q),
+        _ => .None,
+    }
+}
+
+/// QR Code symbol version: Normal 1..=40 (21x21 to 177x177) or Micro M1..=M4 (11x11 to 17x17).
+@derive(Copy, Eq, Show)
+pub enum Version {
+    /// Standard QR Code version in `1..=40`.
+    Normal(u8),
+    /// Micro QR Code version in `1..=4`.
+    Micro(u8),
+}
+
+/// Construct a validated `Version.Normal(v)` (`1..=40`).
+pub fn Version.normal(v: u8) -> Version fails { QrError } {
+    if v < 1u8 || v > 40u8 {
+        fail .InvalidVersion
+    }
+    .Normal(v)
+}
+
+/// Construct a validated `Version.Micro(v)` (`1..=4`).
+pub fn Version.micro(v: u8) -> Version fails { QrError } {
+    if v < 1u8 || v > 4u8 {
+        fail .InvalidVersion
+    }
+    .Micro(v)
+}
+
+/// Whether `v` is a Micro QR version.
+pub fn Version.is_micro(v: Version) -> bool {
+    match v {
+        .Micro(_) => true,
+        .Normal(_) => false,
+    }
+}
+
+/// Whether `v` has a valid version number (`1..=40` for Normal, `1..=4` for Micro).
+pub fn Version.is_valid(v: Version) -> bool {
+    match v {
+        .Normal(n) => n >= 1u8 && n <= 40u8,
+        .Micro(n) => n >= 1u8 && n <= 4u8,
+    }
+}
+
+/// Side length in modules (`v * 4 + 17` for Normal, `v * 2 + 9` for Micro).
+pub fn Version.width(v: Version) -> u64 {
+    match v {
+        .Normal(n) => n.to_u64() * 4u64 + 17u64,
+        .Micro(n) => n.to_u64() * 2u64 + 9u64,
+    }
+}
+
+/// Number of bits used for the mode indicator in this version.
+pub fn Version.mode_bits_count(v: Version) -> u64 {
+    match v {
+        .Normal(_) => 4u64,
+        .Micro(n) => if n >= 1u8 { n.to_u64() - 1u64 } else { 0u64 },
+    }
+}
+
+/// Row index `0..44` into the ISO/IEC 18004 capacity/EC tables (`0..40` Normal, `40..44` Micro).
+pub fn Version.table_row(v: Version) -> u64 fails { QrError } {
+    match v {
+        .Normal(n) => {
+            if n < 1u8 || n > 40u8 {
+                fail .InvalidVersion
+            }
+            n.to_u64() - 1u64
+        }
+        .Micro(n) => {
+            if n < 1u8 || n > 4u8 {
+                fail .InvalidVersion
+            }
+            39u64 + n.to_u64()
+        }
+    }
+}
+
+/// Data encoding mode for a QR Code segment.
+@derive(Copy, Eq, Show)
+pub enum Mode {
+    /// Decimal digits `'0'..'9'` (3.33 bits/char).
+    Numeric,
+    /// Uppercase ASCII alphanumerics and ` $%*+-./:` (5.5 bits/char).
+    Alphanumeric,
+    /// Arbitrary 8-bit bytes (8 bits/byte).
+    Byte,
+    /// Shift-JIS double-byte Kanji characters (13 bits/char).
+    Kanji,
+}
+
+/// Number of bits in the character count indicator for `(mode, version)`.
+pub fn Mode.length_bits_count(m: Mode, version: Version) -> u64 {
+    match version {
+        .Micro(a) => {
+            let n: u64 = a.to_u64()
+            match m {
+                .Numeric => 2u64 + n,
+                .Alphanumeric => 1u64 + n,
+                .Byte => 1u64 + n,
+                .Kanji => n,
+            }
+        }
+        .Normal(a) => {
+            if a <= 9u8 {
+                match m {
+                    .Numeric => 10u64,
+                    .Alphanumeric => 9u64,
+                    .Byte => 8u64,
+                    .Kanji => 8u64,
+                }
+            } else if a <= 26u8 {
+                match m {
+                    .Numeric => 12u64,
+                    .Alphanumeric => 11u64,
+                    .Byte => 16u64,
+                    .Kanji => 10u64,
+                }
+            } else {
+                match m {
+                    .Numeric => 14u64,
+                    .Alphanumeric => 13u64,
+                    .Byte => 16u64,
+                    .Kanji => 12u64,
+                }
+            }
+        }
+    }
+}
+
+/// Number of payload bits required to encode `raw_data_len` characters in mode `m`.
+/// For `Mode.Kanji`, `raw_data_len` is the number of 2-byte Kanji characters.
+pub fn Mode.data_bits_count(m: Mode, raw_data_len: u64) -> u64 {
+    match m {
+        .Numeric => (raw_data_len * 10u64 + 2u64) / 3u64,
+        .Alphanumeric => (raw_data_len * 11u64 + 1u64) / 2u64,
+        .Byte => raw_data_len * 8u64,
+        .Kanji => raw_data_len * 13u64,
+    }
+}
+
+/// Lowest common superset mode covering both `a` and `b`.
+/// `Numeric < Alphanumeric < Byte`, `Kanji < Byte`, and `Numeric/Alphanumeric` with `Kanji` -> `Byte`.
+pub fn Mode.max_mode(a: Mode, b: Mode) -> Mode {
+    if a == b {
+        return a
+    }
+    match (a, b) {
+        (.Numeric, .Alphanumeric) => .Alphanumeric,
+        (.Alphanumeric, .Numeric) => .Alphanumeric,
+        _ => .Byte,
+    }
+}
+
+/// Extended mode indicator including ECI, FNC1, and Structured Append.
+@derive(Copy, Eq, Show)
+pub enum ExtendedMode {
+    /// Extended Channel Interpretation designator (`0111`).
+    Eci,
+    /// Standard data-carrying mode.
+    Data(Mode),
+    /// FNC1 in first position (`0101`).
+    Fnc1First,
+    /// FNC1 in second position (`1001`).
+    Fnc1Second,
+    /// Structured Append header (`0011`).
+    StructuredAppend,
+}
+
+/// ISO/IEC 18004 data mask patterns (0..=7 for Normal QR, subset of 4 for Micro QR).
+@derive(Copy, Eq, Show)
+pub enum MaskPattern {
+    /// Pattern 0 (`000`): `(x + y) % 2 == 0`.
+    Checkerboard,
+    /// Pattern 1 (`001`): `y % 2 == 0`. (Micro QR pattern 0)
+    HorizontalLines,
+    /// Pattern 2 (`010`): `x % 3 == 0`.
+    VerticalLines,
+    /// Pattern 3 (`011`): `(x + y) % 3 == 0`.
+    DiagonalLines,
+    /// Pattern 4 (`100`): `(y / 2 + x / 3) % 2 == 0`. (Micro QR pattern 1)
+    LargeCheckerboard,
+    /// Pattern 5 (`101`): `(x * y) % 2 + (x * y) % 3 == 0`.
+    Fields,
+    /// Pattern 6 (`110`): `((x * y) % 2 + (x * y) % 3) % 2 == 0`. (Micro QR pattern 2)
+    Diamonds,
+    /// Pattern 7 (`111`): `((x + y) % 2 + (x * y) % 3) % 2 == 0`. (Micro QR pattern 3)
+    Meadow,
+}
+
+/// Numeric mask pattern ID `0..=7` for Normal QR Codes.
+pub fn MaskPattern.id(p: MaskPattern) -> u8 {
+    match p {
+        .Checkerboard => 0u8,
+        .HorizontalLines => 1u8,
+        .VerticalLines => 2u8,
+        .DiagonalLines => 3u8,
+        .LargeCheckerboard => 4u8,
+        .Fields => 5u8,
+        .Diamonds => 6u8,
+        .Meadow => 7u8,
+    }
+}
+
+/// Construct a `MaskPattern` from a Normal QR pattern ID `0..=7`.
+pub fn MaskPattern.from_id(id: u8) -> Option<MaskPattern> {
+    match id {
+        0u8 => .Some(.Checkerboard),
+        1u8 => .Some(.HorizontalLines),
+        2u8 => .Some(.VerticalLines),
+        3u8 => .Some(.DiagonalLines),
+        4u8 => .Some(.LargeCheckerboard),
+        5u8 => .Some(.Fields),
+        6u8 => .Some(.Diamonds),
+        7u8 => .Some(.Meadow),
+        _ => .None,
+    }
+}
+
+/// Evaluate the ISO/IEC 18004 mask condition at column `x`, row `y`.
+pub fn MaskPattern.should_invert(p: MaskPattern, x: u64, y: u64) -> bool {
+    match p {
+        .Checkerboard => (x + y) % 2u64 == 0u64,
+        .HorizontalLines => y % 2u64 == 0u64,
+        .VerticalLines => x % 3u64 == 0u64,
+        .DiagonalLines => (x + y) % 3u64 == 0u64,
+        .LargeCheckerboard => ((y / 2u64) + (x / 3u64)) % 2u64 == 0u64,
+        .Fields => (x * y) % 2u64 + (x * y) % 3u64 == 0u64,
+        .Diamonds => ((x * y) % 2u64 + (x * y) % 3u64) % 2u64 == 0u64,
+        .Meadow => ((x + y) % 2u64 + (x * y) % 3u64) % 2u64 == 0u64,
+    }
+}

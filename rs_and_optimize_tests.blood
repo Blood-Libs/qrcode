@@ -1,0 +1,469 @@
+/// Comprehensive tests for GF(256), Reed-Solomon encoding and syndrome verification across
+/// all 40x4 Normal and 8 Micro QR block configurations, optimal segmentation, and bit packing.
+namespace qrcode
+
+priv fn bytes_of(s: str) -> Vec<u8> {
+    let v: Vec<u8> = []
+    let sl: [u8] = s
+    v.push_bytes(sl)
+    v
+}
+
+test "GF(256) EXP/LOG bijection, multiplication laws, and multiplicative inverses" {
+    // EXP[0] == 1, EXP[255] == 1, and EXP[LOG[x]] == x for all x in 1..=255.
+    assert GF_EXP[0] == 1u8
+    assert GF_EXP[255] == 1u8
+    assert GF_LOG[0] == 0xffu8
+
+    for x in 1u64..256u64 {
+        let bx: u8 = x.to_u8()
+        let lx: u64 = GF_LOG[x].to_u64()
+        assert lx < 255u64
+        assert GF_EXP[lx] == bx
+        assert gf_mul(bx, 0u8) == 0u8
+        assert gf_mul(0u8, bx) == 0u8
+        assert gf_mul(bx, 1u8) == bx
+        assert gf_mul(bx, gf_inv(bx)) == 1u8
+    }
+
+    // Verify primitive polynomial 0x11D recurrence across all 255 powers of alpha = 2.
+    let cur: u16 = 1u16
+    for i in 0u64..255u64 {
+        assert GF_EXP[i] == cur.to_u8()
+        cur = cur << 1u16
+        if (cur & 0x100u16) != 0u16 {
+            cur = cur ^ 0x11du16
+        }
+    }
+    assert cur == 1u16
+
+    // Distributivity and commutativity spot checks.
+    assert gf_mul(0x57u8, 0x83u8) == gf_mul(0x83u8, 0x57u8)
+    assert gf_mul(0x57u8, 0x13u8 ^ 0x9au8) == (gf_mul(0x57u8, 0x13u8) ^ gf_mul(0x57u8, 0x9au8))
+    assert gf_pow(255u64) == 1u8
+    assert gf_pow(256u64) == 2u8
+    assert gf_inv(0u8) == 0u8
+}
+
+test "RS generator log polynomials match ISO 18004 Annex A and upstream qrcode-rust" {
+    assert rs_generator_log_poly(1u64) == [0x00u8]
+    assert rs_generator_log_poly(2u64) == [0x19u8, 0x01u8]
+    assert rs_generator_log_poly(7u64) == [0x57u8, 0xe5u8, 0x92u8, 0x95u8, 0xeeu8, 0x66u8, 0x15u8]
+    assert rs_generator_log_poly(10u64) == [
+        0xfbu8, 0x43u8, 0x2eu8, 0x3du8, 0x76u8, 0x46u8, 0x40u8, 0x5eu8, 0x20u8, 0x2du8,
+    ]
+    assert rs_generator_log_poly(13u64) == [
+        0x4au8, 0x98u8, 0xb0u8, 0x64u8, 0x56u8, 0x64u8, 0x6au8, 0x68u8, 0x82u8, 0xdau8,
+        0xceu8, 0x8cu8, 0x4eu8,
+    ]
+    assert rs_generator_log_poly(30u64) == [
+        0x29u8, 0xadu8, 0x91u8, 0x98u8, 0xd8u8, 0x1fu8, 0xb3u8, 0xb6u8, 0x32u8, 0x30u8,
+        0x6eu8, 0x56u8, 0xefu8, 0x60u8, 0xdeu8, 0x7du8, 0x2au8, 0xadu8, 0xe2u8, 0xc1u8,
+        0xe0u8, 0x82u8, 0x9cu8, 0x25u8, 0xfbu8, 0xd8u8, 0xeeu8, 0x28u8, 0xc0u8, 0xb4u8,
+    ]
+    // Verify max upstream degree 69 (first and last coefficients).
+    let g69: Vec<u8> = rs_generator_log_poly(69u64)
+    assert g69.len() == 69u64
+    assert g69[0] == 0x69u8
+    assert g69[1] == 0x49u8
+    assert g69[67] == 0x58u8
+    assert g69[68] == 0x33u8
+}
+
+test "upstream ec.rs exact poly_mod vectors and syndrome verification" {
+    // test_poly_mod_1 (HELLO WORLD M)
+    let d1: Vec<u8> = [
+        0x20u8, 0x5bu8, 0x0bu8, 0x78u8, 0xd1u8, 0x72u8, 0xdcu8, 0x4du8,
+        0x43u8, 0x40u8, 0xecu8, 0x11u8, 0xecu8, 0x11u8, 0xecu8, 0x11u8,
+    ]
+    let e1: Vec<u8> = rs_encode(d1.view_of(), 10u64)
+    assert e1 == [0xc4u8, 0x23u8, 0x27u8, 0x77u8, 0xebu8, 0xd7u8, 0xe7u8, 0xe2u8, 0x5du8, 0x17u8]
+    assert rs_verify(d1.view_of(), e1.view_of())
+
+    // test_poly_mod_2 (HELLO WORLD Q)
+    let d2: Vec<u8> = [
+        0x20u8, 0x5bu8, 0x0bu8, 0x78u8, 0xd1u8, 0x72u8, 0xdcu8, 0x4du8,
+        0x43u8, 0x40u8, 0xecu8, 0x11u8, 0xecu8,
+    ]
+    let e2: Vec<u8> = rs_encode(d2.view_of(), 13u64)
+    assert e2 == [
+        0xa8u8, 0x48u8, 0x16u8, 0x52u8, 0xd9u8, 0x36u8, 0x9cu8, 0x00u8,
+        0x2eu8, 0x0fu8, 0xb4u8, 0x7au8, 0x10u8,
+    ]
+    assert rs_verify(d2.view_of(), e2.view_of())
+
+    // test_poly_mod_3 (v5-Q block 1)
+    let d3: Vec<u8> = [
+        0x43u8, 0x55u8, 0x46u8, 0x86u8, 0x57u8, 0x26u8, 0x55u8, 0xc2u8,
+        0x77u8, 0x32u8, 0x06u8, 0x12u8, 0x06u8, 0x67u8, 0x26u8,
+    ]
+    let e3: Vec<u8> = rs_encode(d3.view_of(), 18u64)
+    assert e3 == [
+        0xd5u8, 0xc7u8, 0x0bu8, 0x2du8, 0x73u8, 0xf7u8, 0xf1u8, 0xdfu8, 0xe5u8,
+        0xf8u8, 0x9au8, 0x75u8, 0x9au8, 0x6fu8, 0x56u8, 0xa1u8, 0x6fu8, 0x27u8,
+    ]
+    assert rs_verify(d3.view_of(), e3.view_of())
+
+    // Flipping any single byte (data or EC) breaks the zero-syndrome invariant.
+    let bad_d: Vec<u8> = d2.clone()
+    bad_d[5] = bad_d[5] ^ 0x01u8
+    assert !rs_verify(bad_d.view_of(), e2.view_of())
+
+    let bad_e: Vec<u8> = e2.clone()
+    bad_e[0] = bad_e[0] ^ 0x80u8
+    assert !rs_verify(d2.view_of(), bad_e.view_of())
+
+    let cw: Vec<u8> = d2.clone()
+    for b in e2 { cw.push(b) }
+    let syn: Vec<u8> = rs_syndromes(cw.view_of(), 13u64)
+    assert syn == Vec.filled<u8>(13u64, 0u8)
+}
+
+test "upstream ec.rs interleave and construct_codewords (v1-M and v5-Q multi-group)" {
+    let interleaved: Vec<u8> = interleave_blocks([
+        bytes_of("1234"),
+        bytes_of("5678"),
+        bytes_of("abcdef"),
+        bytes_of("ghijkl"),
+    ])
+    assert interleaved == bytes_of("15ag26bh37ci48djekfl")
+
+    // Upstream test_add_ec_complex (Version 5, Q: 2x15 + 2x16 data blocks, 18 EC bytes/block)
+    let msg: Vec<u8> = [
+        0x43u8, 0x55u8, 0x46u8, 0x86u8, 0x57u8, 0x26u8, 0x55u8, 0xc2u8,
+        0x77u8, 0x32u8, 0x06u8, 0x12u8, 0x06u8, 0x67u8, 0x26u8, 0xf6u8,
+        0xf6u8, 0x42u8, 0x07u8, 0x76u8, 0x86u8, 0xf2u8, 0x07u8, 0x26u8,
+        0x56u8, 0x16u8, 0xc6u8, 0xc7u8, 0x92u8, 0x06u8, 0xb6u8, 0xe6u8,
+        0xf7u8, 0x77u8, 0x32u8, 0x07u8, 0x76u8, 0x86u8, 0x57u8, 0x26u8,
+        0x52u8, 0x06u8, 0x86u8, 0x97u8, 0x32u8, 0x07u8, 0x46u8, 0xf7u8,
+        0x76u8, 0x56u8, 0xc2u8, 0x06u8, 0x97u8, 0x32u8, 0x10u8, 0xecu8,
+        0x11u8, 0xecu8, 0x11u8, 0xecu8, 0x11u8, 0xecu8,
+    ]
+    let expected_data: Vec<u8> = [
+        0x43u8, 0xf6u8, 0xb6u8, 0x46u8, 0x55u8, 0xf6u8, 0xe6u8, 0xf7u8,
+        0x46u8, 0x42u8, 0xf7u8, 0x76u8, 0x86u8, 0x07u8, 0x77u8, 0x56u8,
+        0x57u8, 0x76u8, 0x32u8, 0xc2u8, 0x26u8, 0x86u8, 0x07u8, 0x06u8,
+        0x55u8, 0xf2u8, 0x76u8, 0x97u8, 0xc2u8, 0x07u8, 0x86u8, 0x32u8,
+        0x77u8, 0x26u8, 0x57u8, 0x10u8, 0x32u8, 0x56u8, 0x26u8, 0xecu8,
+        0x06u8, 0x16u8, 0x52u8, 0x11u8, 0x12u8, 0xc6u8, 0x06u8, 0xecu8,
+        0x06u8, 0xc7u8, 0x86u8, 0x11u8, 0x67u8, 0x92u8, 0x97u8, 0xecu8,
+        0x26u8, 0x06u8, 0x32u8, 0x11u8, 0x07u8, 0xecu8,
+    ]
+    let expected_ec: Vec<u8> = [
+        0xd5u8, 0x57u8, 0x94u8, 0xebu8, 0xc7u8, 0xccu8, 0x74u8, 0x9fu8,
+        0x0bu8, 0x60u8, 0xb1u8, 0x05u8, 0x2du8, 0x3cu8, 0xd4u8, 0xadu8,
+        0x73u8, 0xcau8, 0x4cu8, 0x18u8, 0xf7u8, 0xb6u8, 0x85u8, 0x93u8,
+        0xf1u8, 0x7cu8, 0x4bu8, 0x3bu8, 0xdfu8, 0x9du8, 0xf2u8, 0x21u8,
+        0xe5u8, 0xc8u8, 0xeeu8, 0x6au8, 0xf8u8, 0x86u8, 0x4cu8, 0x28u8,
+        0x9au8, 0x1bu8, 0xc3u8, 0xffu8, 0x75u8, 0x81u8, 0xe6u8, 0xacu8,
+        0x9au8, 0xd1u8, 0xbdu8, 0x52u8, 0x6fu8, 0x11u8, 0x0au8, 0x02u8,
+        0x56u8, 0xa3u8, 0x6cu8, 0x83u8, 0xa1u8, 0xa3u8, 0xf0u8, 0x20u8,
+        0x6fu8, 0x78u8, 0xc0u8, 0xb2u8, 0x27u8, 0x85u8, 0x8du8, 0xecu8,
+    ]
+    let (data_cw, ec_cw) = construct_codewords(msg.view_of(), .Normal(5u8), .Q)?
+    assert data_cw == expected_data
+    assert ec_cw == expected_ec
+
+    let recovered: Vec<u8> = deinterleave_and_verify_blocks(
+        data_cw.view_of(),
+        ec_cw.view_of(),
+        .Normal(5u8),
+        .Q,
+    )?
+    assert recovered == msg
+}
+
+test "upstream max_allowed_errors across Micro M1-M4, Normal 1-4, and Normal 40" {
+    assert max_allowed_errors(.Micro(1u8), .L)? == 0u64
+    assert max_allowed_errors(.Micro(2u8), .L)? == 1u64
+    assert max_allowed_errors(.Micro(2u8), .M)? == 2u64
+    assert max_allowed_errors(.Micro(3u8), .L)? == 2u64
+    assert max_allowed_errors(.Micro(3u8), .M)? == 4u64
+    assert max_allowed_errors(.Micro(4u8), .L)? == 3u64
+    assert max_allowed_errors(.Micro(4u8), .M)? == 5u64
+    assert max_allowed_errors(.Micro(4u8), .Q)? == 7u64
+
+    assert max_allowed_errors(.Normal(1u8), .L)? == 2u64
+    assert max_allowed_errors(.Normal(1u8), .M)? == 4u64
+    assert max_allowed_errors(.Normal(1u8), .Q)? == 6u64
+    assert max_allowed_errors(.Normal(1u8), .H)? == 8u64
+
+    assert max_allowed_errors(.Normal(2u8), .L)? == 4u64
+    assert max_allowed_errors(.Normal(2u8), .M)? == 8u64
+    assert max_allowed_errors(.Normal(2u8), .Q)? == 11u64
+    assert max_allowed_errors(.Normal(2u8), .H)? == 14u64
+
+    assert max_allowed_errors(.Normal(3u8), .L)? == 7u64
+    assert max_allowed_errors(.Normal(3u8), .M)? == 13u64
+    assert max_allowed_errors(.Normal(3u8), .Q)? == 18u64
+    assert max_allowed_errors(.Normal(3u8), .H)? == 22u64
+
+    assert max_allowed_errors(.Normal(4u8), .L)? == 10u64
+    assert max_allowed_errors(.Normal(4u8), .M)? == 18u64
+    assert max_allowed_errors(.Normal(4u8), .Q)? == 26u64
+    assert max_allowed_errors(.Normal(4u8), .H)? == 32u64
+
+    assert max_allowed_errors(.Normal(40u8), .L)? == 375u64
+    assert max_allowed_errors(.Normal(40u8), .M)? == 686u64
+    assert max_allowed_errors(.Normal(40u8), .Q)? == 1020u64
+    assert max_allowed_errors(.Normal(40u8), .H)? == 1215u64
+}
+
+priv fn verify_rs_version_range(v_start: u8, v_end: u8) fails { QrError } {
+    let levels: [EcLevel; 4] = [.L, .M, .Q, .H]
+    for v in v_start..=v_end {
+        let ver: Version = .Normal(v)
+        for ec in levels {
+            let spec: BlockSpec = block_spec(ver, ec)?
+            let cap_bits: u64 = data_bit_capacity(ver, ec)?
+            // ISO invariant: every Normal version bit capacity == 8 * total_data_bytes.
+            assert cap_bits == spec.total_data_bytes() * 8u64
+
+            let total_data: u64 = spec.total_data_bytes()
+            let raw: Vec<u8> = Vec.with_capacity(total_data)
+            for i in 0u64..total_data {
+                raw.push(((i * 37u64 + v.to_u64() * 13u64 + ec.index() * 7u64) & 0xffu64).to_u8())
+            }
+            let (inter_data, inter_ec) = construct_codewords(raw.view_of(), ver, ec)?
+            let recovered: Vec<u8> = deinterleave_and_verify_blocks(
+                inter_data.view_of(),
+                inter_ec.view_of(),
+                ver,
+                ec,
+            )?
+            assert recovered == raw
+        }
+    }
+}
+
+test "exhaustive RS syndrome == 0 proof: Normal versions 1..=16 x L/M/Q/H (64 configs) + all 8 Micro" {
+    verify_rs_version_range(1u8, 16u8)?
+
+    let micro_configs: [(u8, EcLevel); 8] = [
+        (1u8, .L), (2u8, .L), (2u8, .M), (3u8, .L),
+        (3u8, .M), (4u8, .L), (4u8, .M), (4u8, .Q),
+    ]
+    for cfg in micro_configs {
+        let ver: Version = .Micro(cfg.0)
+        let spec: BlockSpec = block_spec(ver, cfg.1)?
+        let total_data: u64 = spec.total_data_bytes()
+        let raw: Vec<u8> = Vec.with_capacity(total_data)
+        for i in 0u64..total_data {
+            raw.push(((i * 29u64 + cfg.0.to_u64() * 17u64) & 0xffu64).to_u8())
+        }
+        let (inter_data, inter_ec) = construct_codewords(raw.view_of(), ver, cfg.1)?
+        let recovered: Vec<u8> = deinterleave_and_verify_blocks(
+            inter_data.view_of(),
+            inter_ec.view_of(),
+            ver,
+            cfg.1,
+        )?
+        assert recovered == raw
+    }
+}
+
+test "exhaustive RS syndrome == 0 proof: Normal versions 17..=28 x L/M/Q/H (48 configs)" {
+    verify_rs_version_range(17u8, 28u8)?
+}
+
+test "exhaustive RS syndrome == 0 proof: Normal versions 29..=35 x L/M/Q/H (28 configs)" {
+    verify_rs_version_range(29u8, 35u8)?
+}
+
+test "exhaustive RS syndrome == 0 proof: Normal versions 36..=40 x L/M/Q/H (20 configs)" {
+    verify_rs_version_range(36u8, 40u8)?
+}
+
+test "upstream types.rs mode ordering and bit length formulas" {
+    assert Mode.Byte.max_mode(.Kanji) == .Byte
+    assert Mode.Numeric.max_mode(.Alphanumeric) == .Alphanumeric
+    assert Mode.Alphanumeric.max_mode(.Alphanumeric) == .Alphanumeric
+    assert Mode.Numeric.max_mode(.Kanji) == .Byte
+    assert Mode.Kanji.max_mode(.Numeric) == .Byte
+    assert Mode.Alphanumeric.max_mode(.Numeric) == .Alphanumeric
+    assert Mode.Kanji.max_mode(.Kanji) == .Kanji
+
+    assert Mode.Numeric.length_bits_count(.Normal(1u8)) == 10u64
+    assert Mode.Numeric.length_bits_count(.Normal(10u8)) == 12u64
+    assert Mode.Numeric.length_bits_count(.Normal(27u8)) == 14u64
+    assert Mode.Numeric.data_bits_count(7u64) == 24u64
+    assert Mode.Alphanumeric.data_bits_count(11u64) == 61u64
+}
+
+test "upstream optimize.rs parser and optimizer exact conformance vectors" {
+    let s1: Vec<Segment> = parse_segments("01049123451234591597033130128%10ABC123")
+    assert s1 == [
+        Segment { mode: .Numeric, begin: 0u64, end: 29u64 },
+        Segment { mode: .Alphanumeric, begin: 29u64, end: 30u64 },
+        Segment { mode: .Numeric, begin: 30u64, end: 32u64 },
+        Segment { mode: .Alphanumeric, begin: 32u64, end: 35u64 },
+        Segment { mode: .Numeric, begin: 35u64, end: 38u64 },
+    ]
+    assert optimize_segments(s1.view_of(), .Normal(9u8)) == [
+        Segment { mode: .Numeric, begin: 0u64, end: 29u64 },
+        Segment { mode: .Alphanumeric, begin: 29u64, end: 38u64 },
+    ]
+
+    // Shift-JIS example 1
+    let sjis: Vec<u8> = [0x82u8, 0xa0u8, 0x81u8, 0x41u8, 0x41u8, 0xb1u8, 0x81u8, 0xf0u8]
+    let s2: Vec<Segment> = parse_segments(sjis.view_of())
+    assert s2 == [
+        Segment { mode: .Kanji, begin: 0u64, end: 4u64 },
+        Segment { mode: .Alphanumeric, begin: 4u64, end: 5u64 },
+        Segment { mode: .Byte, begin: 5u64, end: 6u64 },
+        Segment { mode: .Kanji, begin: 6u64, end: 8u64 },
+    ]
+    assert optimize_segments(s2.view_of(), .Normal(1u8)) == [
+        Segment { mode: .Byte, begin: 0u64, end: 8u64 },
+    ]
+
+    // test_example_1
+    let ex1: Vec<Segment> = parse_segments("ABC123abcd")
+    assert optimize_segments(ex1.view_of(), .Normal(1u8)) == [
+        Segment { mode: .Alphanumeric, begin: 0u64, end: 6u64 },
+        Segment { mode: .Byte, begin: 6u64, end: 10u64 },
+    ]
+
+    // test_not_kanji_1..4
+    assert parse_segments([0x81u8, 0x30u8]) == [
+        Segment { mode: .Byte, begin: 0u64, end: 1u64 },
+        Segment { mode: .Numeric, begin: 1u64, end: 2u64 },
+    ]
+    assert parse_segments([0xebu8, 0xc0u8]) == [
+        Segment { mode: .Byte, begin: 0u64, end: 1u64 },
+        Segment { mode: .Byte, begin: 1u64, end: 2u64 },
+    ]
+    assert parse_segments([0x81u8, 0x7fu8]) == [
+        Segment { mode: .Byte, begin: 0u64, end: 1u64 },
+        Segment { mode: .Byte, begin: 1u64, end: 2u64 },
+    ]
+    assert parse_segments([0x81u8, 0x40u8, 0x81u8]) == [
+        Segment { mode: .Kanji, begin: 0u64, end: 2u64 },
+        Segment { mode: .Byte, begin: 2u64, end: 3u64 },
+    ]
+
+    // Annex J guidelines 1a, 1b, 1c (Micro QR)
+    assert optimize_segments(
+        [Segment { mode: .Numeric, begin: 0u64, end: 3u64 }, Segment { mode: .Alphanumeric, begin: 3u64, end: 4u64 }],
+        .Micro(2u8),
+    ) == [
+        Segment { mode: .Numeric, begin: 0u64, end: 3u64 },
+        Segment { mode: .Alphanumeric, begin: 3u64, end: 4u64 },
+    ]
+    assert optimize_segments(
+        [Segment { mode: .Numeric, begin: 0u64, end: 2u64 }, Segment { mode: .Alphanumeric, begin: 2u64, end: 4u64 }],
+        .Micro(2u8),
+    ) == [Segment { mode: .Alphanumeric, begin: 0u64, end: 4u64 }]
+    assert optimize_segments(
+        [Segment { mode: .Numeric, begin: 0u64, end: 3u64 }, Segment { mode: .Alphanumeric, begin: 3u64, end: 4u64 }],
+        .Micro(3u8),
+    ) == [Segment { mode: .Alphanumeric, begin: 0u64, end: 4u64 }]
+}
+
+test "upstream bits.rs bit packing, ECI, Numeric, Alphanumeric, Byte, Kanji, and terminators" {
+    // test_push_number
+    let b: Bits = Bits.new(.Normal(1u8))
+    b.push_number(3u64, 0b010u16)
+    b.push_number(3u64, 0b110u16)
+    b.push_number(3u64, 0b101u16)
+    b.push_number(7u64, 0b0011010u16)
+    b.push_number(4u64, 0b1100u16)
+    b.push_number(12u64, 0b101101101101u16)
+    b.push_number(10u64, 0b0110010001u16)
+    b.push_number(15u64, 0b111001011100011u16)
+    assert b.into_bytes() == [90u8, 154u8, 203u8, 109u8, 100u8, 121u8, 113u8, 128u8]
+
+    // ECI 9, 899, 999999, invalid, Micro unsupported
+    let e9: Bits = Bits.new(.Normal(1u8))
+    e9.push_eci_designator(9u32)?
+    assert e9.into_bytes() == [0b01110000u8, 0b10010000u8]
+
+    let e899: Bits = Bits.new(.Normal(1u8))
+    e899.push_eci_designator(899u32)?
+    assert e899.into_bytes() == [0b01111000u8, 0b00111000u8, 0b00110000u8]
+
+    let e999k: Bits = Bits.new(.Normal(1u8))
+    e999k.push_eci_designator(999_999u32)?
+    assert e999k.into_bytes() == [0b01111100u8, 0b11110100u8, 0b00100011u8, 0b11110000u8]
+
+    let ebad: Bits = Bits.new(.Normal(1u8))
+    let bad_eci: Result<(), QrError> = try ebad.push_eci_designator(1_000_000u32)
+    assert bad_eci == .Err(.InvalidEciDesignator)
+
+    let emicro: Bits = Bits.new(.Micro(4u8))
+    let micro_eci: Result<(), QrError> = try emicro.push_eci_designator(9u32)
+    assert micro_eci == .Err(.UnsupportedCharacterSet)
+
+    // Numeric ISO 18004:2006 example 1 ("01234567")
+    let num1: Bits = Bits.new(.Normal(1u8))
+    num1.push_numeric_data("01234567")?
+    assert num1.into_bytes() == [
+        0b00010000u8, 0b00100000u8, 0b00001100u8, 0b01010110u8, 0b01100001u8, 0b10000000u8,
+    ]
+
+    // Numeric Micro(3) ("0123456789012345")
+    let num_m3: Bits = Bits.new(.Micro(3u8))
+    num_m3.push_numeric_data("0123456789012345")?
+    assert num_m3.into_bytes() == [
+        0b00100000u8, 0b00000110u8, 0b00101011u8, 0b00110101u8,
+        0b00110111u8, 0b00001010u8, 0b01110101u8, 0b00101000u8,
+    ]
+
+    // Alphanumeric ISO 18004:2006 ("AC-42")
+    let alpha1: Bits = Bits.new(.Normal(1u8))
+    alpha1.push_alphanumeric_data("AC-42")?
+    assert alpha1.into_bytes() == [
+        0b00100000u8, 0b00101001u8, 0b11001110u8, 0b11100111u8, 0b00100001u8, 0b00000000u8,
+    ]
+
+    // Byte mode
+    let by1: Bits = Bits.new(.Normal(1u8))
+    by1.push_byte_data([0x12u8, 0x34u8, 0x56u8, 0x78u8, 0x9au8, 0xbcu8, 0xdeu8, 0xf0u8])?
+    assert by1.into_bytes() == [
+        0x40u8, 0x81u8, 0x23u8, 0x45u8, 0x67u8, 0x89u8, 0xabu8, 0xcdu8, 0xefu8, 0x00u8,
+    ]
+
+    // Kanji mode ISO 18004 example
+    let kj1: Bits = Bits.new(.Normal(1u8))
+    kj1.push_kanji_data([0x93u8, 0x5fu8, 0xe4u8, 0xaau8])?
+    assert kj1.into_bytes() == [0b10000000u8, 0b00100110u8, 0b11001111u8, 0b11101010u8, 0b10101000u8]
+
+    // HELLO WORLD v1-Q with terminator & 0xEC/0x11 padding
+    let hw: Bits = Bits.new(.Normal(1u8))
+    hw.push_alphanumeric_data("HELLO WORLD")?
+    hw.push_terminator(.Q)?
+    assert hw.into_bytes() == [
+        0x20u8, 0x5bu8, 0x0bu8, 0x78u8, 0xd1u8, 0x72u8, 0xdcu8,
+        0x4du8, 0x43u8, 0x40u8, 0xecu8, 0x11u8, 0xecu8,
+    ]
+
+    // Micro QR half-byte & full-byte terminators
+    let m1_a: Bits = Bits.new(.Micro(1u8))
+    m1_a.push_numeric_data("99999")?
+    m1_a.push_terminator(.L)?
+    assert m1_a.into_bytes() == [0b10111111u8, 0b00111110u8, 0b00110000u8]
+
+    let m1_b: Bits = Bits.new(.Micro(1u8))
+    m1_b.push_numeric_data("")?
+    m1_b.push_terminator(.L)?
+    assert m1_b.into_bytes() == [0u8, 0xecu8, 0u8]
+
+    // Auto mode switch on Micro(2) ("123A")
+    let m2: Bits = Bits.new(.Micro(2u8))
+    m2.push_optimal_data("123A")?
+    m2.push_terminator(.L)?
+    assert m2.into_bytes() == [0b00011000u8, 0b11110111u8, 0b00100101u8, 0b00000000u8, 0xecu8]
+
+    // find_min_version & encode_auto upstream tests
+    assert find_min_version(60u64, .L) == .Normal(1u8)
+    assert find_min_version(200u64, .L) == .Normal(2u8)
+    assert find_min_version(200u64, .H) == .Normal(3u8)
+    assert find_min_version(20000u64, .L) == .Normal(37u8)
+    assert find_min_version(640u64, .L) == .Normal(4u8)
+    assert find_min_version(641u64, .L) == .Normal(5u8)
+    assert find_min_version(999999u64, .H) == .Normal(40u8)
+
+    assert encode_auto("HELLO WORLD", .Q)?.version() == .Normal(1u8)
+    assert encode_auto("HELLO WORLD", .H)?.version() == .Normal(2u8)
+    assert encode_auto("This is a mixed data test. 1234567890", .H)?.version() == .Normal(4u8)
+}

@@ -1,0 +1,868 @@
+/// QR Code matrix layout: functional patterns, BCH format/version information,
+/// zig-zag data placement, ISO/IEC 18004 mask evaluation (N1-N4), and matrix extraction.
+namespace qrcode
+
+/// Intermediate module state on the QR canvas during construction.
+@derive(Copy, Eq, Show)
+pub enum Module {
+    /// Unfilled module awaiting data placement.
+    Empty,
+    /// Functional module or already-masked data module.
+    Masked(Color),
+    /// Placed data/EC module prior to applying a mask pattern.
+    Unmasked(Color),
+}
+
+/// Extract the `Color` of a `Module` (`Empty` maps to `Color.Light`).
+pub fn Module.color(m: Module) -> Color {
+    match m {
+        .Empty => .Light,
+        .Masked(c) => c,
+        .Unmasked(c) => c,
+    }
+}
+
+/// True iff `m` is dark.
+pub fn Module.is_dark(m: Module) -> bool {
+    m.color().is_dark()
+}
+
+/// Apply mask inversion decision `should_invert` to `m`.
+pub fn Module.mask(m: Module, should_invert: bool) -> Module {
+    match m {
+        .Empty => if should_invert { .Masked(.Dark) } else { .Masked(.Light) },
+        .Unmasked(c) => if should_invert { .Masked(c.invert()) } else { .Masked(c) },
+        .Masked(c) => .Masked(c),
+    }
+}
+
+/// Compute the 15-bit BCH(15,5) QR Format Information masked with `0x5412`.
+pub fn bch_format_info_qr(ec_level: EcLevel, pattern: MaskPattern) -> u16 {
+    let data: u16 = (ec_level.format_bits() << 3u16) | pattern.id().to_u16()
+    let rem: u16 = data << 10u16
+    for k in 0u16..5u16 {
+        let shift: u16 = 4u16 - k
+        if ((rem >> (shift + 10u16)) & 1u16) != 0u16 {
+            rem = rem ^ (0x537u16 << shift)
+        }
+    }
+    ((data << 10u16) | rem) ^ 0x5412u16
+}
+
+/// Verify and decode a 15-bit Normal QR Format Information codeword back into `(EcLevel, MaskPattern)`.
+pub fn decode_format_info_qr(raw_15bits: u16) -> Option<(EcLevel, MaskPattern)> {
+    let unmasked: u16 = raw_15bits ^ 0x5412u16
+    let data: u16 = unmasked >> 10u16
+    let ec_opt: Option<EcLevel> = EcLevel.from_format_bits((data >> 3u16) & 3u16)
+    let mask_opt: Option<MaskPattern> = MaskPattern.from_id((data & 7u16).to_u8())
+    match (ec_opt, mask_opt) {
+        (.Some(ec), .Some(mask)) => {
+            if bch_format_info_qr(ec, mask) == raw_15bits {
+                .Some((ec, mask))
+            } else {
+                .None
+            }
+        }
+        _ => .None,
+    }
+}
+
+/// Compute the 15-bit BCH(15,5) Micro QR Format Information masked with `0x4445`.
+pub fn bch_format_info_micro(
+    version_num: u8,
+    ec_level: EcLevel,
+    pattern: MaskPattern,
+) -> u16 fails { QrError } {
+    let micro_mask: u16 = match pattern {
+        .HorizontalLines => 0u16,
+        .LargeCheckerboard => 1u16,
+        .Diamonds => 2u16,
+        .Meadow => 3u16,
+        _ => fail .InvalidVersion,
+    }
+    let sym: u16 = match (version_num, ec_level) {
+        (1u8, .L) => 0u16,
+        (2u8, .L) => 1u16,
+        (2u8, .M) => 2u16,
+        (3u8, .L) => 3u16,
+        (3u8, .M) => 4u16,
+        (4u8, .L) => 5u16,
+        (4u8, .M) => 6u16,
+        (4u8, .Q) => 7u16,
+        _ => fail .InvalidVersion,
+    }
+    let data: u16 = (sym << 2u16) | micro_mask
+    let rem: u16 = data << 10u16
+    for k in 0u16..5u16 {
+        let shift: u16 = 4u16 - k
+        if ((rem >> (shift + 10u16)) & 1u16) != 0u16 {
+            rem = rem ^ (0x537u16 << shift)
+        }
+    }
+    ((data << 10u16) | rem) ^ 0x4445u16
+}
+
+/// Compute the 18-bit BCH(18,6) Version Information for Normal QR versions `7..=40`.
+pub fn bch_version_info(version_num: u8) -> u32 {
+    let d: u32 = version_num.to_u32()
+    let rem: u32 = d << 12u32
+    for k in 0u32..6u32 {
+        let shift: u32 = 5u32 - k
+        if ((rem >> (shift + 12u32)) & 1u32) != 0u32 {
+            rem = rem ^ (0x1f25u32 << shift)
+        }
+    }
+    (d << 12u32) | rem
+}
+
+/// Verify and decode an 18-bit Normal QR Version Information codeword back into version `7..=40`.
+pub fn decode_version_info(raw_18bits: u32) -> Option<u8> {
+    let v: u32 = raw_18bits >> 12u32
+    if v < 7u32 || v > 40u32 {
+        return .None
+    }
+    let v_u8: u8 = v.to_u8()
+    if bch_version_info(v_u8) == raw_18bits {
+        .Some(v_u8)
+    } else {
+        .None
+    }
+}
+
+/// ISO/IEC 18004 alignment pattern center coordinates for Normal versions `7..=40` (`0` = unused slot).
+priv const ALIGNMENT_POSITIONS_7_TO_40: [[u8; 7]; 34] = [
+    [6u8, 22u8, 38u8, 0u8, 0u8, 0u8, 0u8],
+    [6u8, 24u8, 42u8, 0u8, 0u8, 0u8, 0u8],
+    [6u8, 26u8, 46u8, 0u8, 0u8, 0u8, 0u8],
+    [6u8, 28u8, 50u8, 0u8, 0u8, 0u8, 0u8],
+    [6u8, 30u8, 54u8, 0u8, 0u8, 0u8, 0u8],
+    [6u8, 32u8, 58u8, 0u8, 0u8, 0u8, 0u8],
+    [6u8, 34u8, 62u8, 0u8, 0u8, 0u8, 0u8],
+    [6u8, 26u8, 46u8, 66u8, 0u8, 0u8, 0u8],
+    [6u8, 26u8, 48u8, 70u8, 0u8, 0u8, 0u8],
+    [6u8, 26u8, 50u8, 74u8, 0u8, 0u8, 0u8],
+    [6u8, 30u8, 54u8, 78u8, 0u8, 0u8, 0u8],
+    [6u8, 30u8, 56u8, 82u8, 0u8, 0u8, 0u8],
+    [6u8, 30u8, 58u8, 86u8, 0u8, 0u8, 0u8],
+    [6u8, 34u8, 62u8, 90u8, 0u8, 0u8, 0u8],
+    [6u8, 28u8, 50u8, 72u8, 94u8, 0u8, 0u8],
+    [6u8, 26u8, 50u8, 74u8, 98u8, 0u8, 0u8],
+    [6u8, 30u8, 54u8, 78u8, 102u8, 0u8, 0u8],
+    [6u8, 28u8, 54u8, 80u8, 106u8, 0u8, 0u8],
+    [6u8, 32u8, 58u8, 84u8, 110u8, 0u8, 0u8],
+    [6u8, 30u8, 58u8, 86u8, 114u8, 0u8, 0u8],
+    [6u8, 34u8, 62u8, 90u8, 118u8, 0u8, 0u8],
+    [6u8, 26u8, 50u8, 74u8, 98u8, 122u8, 0u8],
+    [6u8, 30u8, 54u8, 78u8, 102u8, 126u8, 0u8],
+    [6u8, 26u8, 52u8, 78u8, 104u8, 130u8, 0u8],
+    [6u8, 30u8, 56u8, 82u8, 108u8, 134u8, 0u8],
+    [6u8, 34u8, 60u8, 86u8, 112u8, 138u8, 0u8],
+    [6u8, 30u8, 58u8, 86u8, 114u8, 142u8, 0u8],
+    [6u8, 34u8, 62u8, 90u8, 118u8, 146u8, 0u8],
+    [6u8, 30u8, 54u8, 78u8, 102u8, 126u8, 150u8],
+    [6u8, 24u8, 50u8, 76u8, 102u8, 128u8, 154u8],
+    [6u8, 28u8, 54u8, 80u8, 106u8, 132u8, 158u8],
+    [6u8, 32u8, 58u8, 84u8, 110u8, 136u8, 162u8],
+    [6u8, 26u8, 54u8, 82u8, 110u8, 138u8, 166u8],
+    [6u8, 30u8, 58u8, 86u8, 114u8, 142u8, 170u8],
+]
+
+priv const FORMAT_COORDS_QR_MAIN: [(i64, i64); 15] = [
+    (0i64, 8i64), (1i64, 8i64), (2i64, 8i64), (3i64, 8i64), (4i64, 8i64),
+    (5i64, 8i64), (7i64, 8i64), (8i64, 8i64), (8i64, 7i64), (8i64, 5i64),
+    (8i64, 4i64), (8i64, 3i64), (8i64, 2i64), (8i64, 1i64), (8i64, 0i64),
+]
+
+priv const FORMAT_COORDS_QR_SIDE: [(i64, i64); 15] = [
+    (8i64, -1i64), (8i64, -2i64), (8i64, -3i64), (8i64, -4i64), (8i64, -5i64),
+    (8i64, -6i64), (8i64, -7i64), (-8i64, 8i64), (-7i64, 8i64), (-6i64, 8i64),
+    (-5i64, 8i64), (-4i64, 8i64), (-3i64, 8i64), (-2i64, 8i64), (-1i64, 8i64),
+]
+
+priv const FORMAT_COORDS_MICRO: [(i64, i64); 15] = [
+    (1i64, 8i64), (2i64, 8i64), (3i64, 8i64), (4i64, 8i64), (5i64, 8i64),
+    (6i64, 8i64), (7i64, 8i64), (8i64, 8i64), (8i64, 7i64), (8i64, 6i64),
+    (8i64, 5i64), (8i64, 4i64), (8i64, 3i64), (8i64, 2i64), (8i64, 1i64),
+]
+
+priv const VERSION_COORDS_BL: [(i64, i64); 18] = [
+    (5i64, -9i64), (5i64, -10i64), (5i64, -11i64),
+    (4i64, -9i64), (4i64, -10i64), (4i64, -11i64),
+    (3i64, -9i64), (3i64, -10i64), (3i64, -11i64),
+    (2i64, -9i64), (2i64, -10i64), (2i64, -11i64),
+    (1i64, -9i64), (1i64, -10i64), (1i64, -11i64),
+    (0i64, -9i64), (0i64, -10i64), (0i64, -11i64),
+]
+
+priv const VERSION_COORDS_TR: [(i64, i64); 18] = [
+    (-9i64, 5i64), (-10i64, 5i64), (-11i64, 5i64),
+    (-9i64, 4i64), (-10i64, 4i64), (-11i64, 4i64),
+    (-9i64, 3i64), (-10i64, 3i64), (-11i64, 3i64),
+    (-9i64, 2i64), (-10i64, 2i64), (-11i64, 2i64),
+    (-9i64, 1i64), (-10i64, 1i64), (-11i64, 1i64),
+    (-9i64, 0i64), (-10i64, 0i64), (-11i64, 0i64),
+]
+
+/// Return `true` iff `(x, y)` is a functional module (finder, separator, timing, format, version, alignment).
+pub fn is_functional_module(version: Version, x: u64, y: u64) -> bool {
+    let w: u64 = version.width()
+    match version {
+        .Micro(_) => x == 0u64 || y == 0u64 || (x < 9u64 && y < 9u64),
+        .Normal(a) => {
+            // Timing patterns, finder patterns + separators + format strips + dark module.
+            if x == 6u64 || y == 6u64
+                || (x < 9u64 && y < 9u64)
+                || (x < 9u64 && y >= w - 8u64)
+                || (x >= w - 8u64 && y < 9u64)
+            {
+                return true
+            }
+            // Version information strips (v7..=40): TR (w-11..w-8, 0..6) and BL (0..6, w-11..w-8).
+            if a >= 7u8 {
+                if (x >= w - 11u64 && x < w - 8u64 && y < 6u64)
+                    || (y >= w - 11u64 && y < w - 8u64 && x < 6u64)
+                {
+                    return true
+                }
+            }
+            if a == 1u8 {
+                return false
+            }
+            if a <= 6u8 {
+                let c: u64 = w - 7u64
+                let dx: u64 = if x >= c { x - c } else { c - x }
+                let dy: u64 = if y >= c { y - c } else { c - y }
+                return dx <= 2u64 && dy <= 2u64
+            }
+            let row: [u8; 7] = ALIGNMENT_POSITIONS_7_TO_40[a.to_u64() - 7u64]
+            let count: u64 = 0u64
+            let ix: u64 = 7u64
+            let iy: u64 = 7u64
+            for k in 0u64..7u64 {
+                let c_u8: u8 = row[k]
+                if c_u8 == 0u8 {
+                    break
+                }
+                count += 1u64
+                let coord: u64 = c_u8.to_u64()
+                if ix == 7u64 {
+                    let dx: u64 = if x >= coord { x - coord } else { coord - x }
+                    if dx <= 2u64 { ix = k }
+                }
+                if iy == 7u64 {
+                    let dy: u64 = if y >= coord { y - coord } else { coord - y }
+                    if dy <= 2u64 { iy = k }
+                }
+            }
+            if ix == 7u64 || iy == 7u64 {
+                return false
+            }
+            let last: u64 = count - 1u64
+            !((ix == 0u64 && (iy == 0u64 || iy == last)) || (ix == last && iy == 0u64))
+        }
+    }
+}
+
+/// Intermediate QR Code drawing surface before finalizing to `QrCode`.
+pub struct Canvas {
+    priv width: u64,
+    priv version: Version,
+    priv ec_level: EcLevel,
+    priv modules: Vec<Module>,
+}
+
+/// Create a blank `Canvas` sized for `(version, ec_level)`.
+pub fn Canvas.new(version: Version, ec_level: EcLevel) -> Canvas {
+    let w: u64 = version.width()
+    Canvas {
+        width: w,
+        version,
+        ec_level,
+        modules: Vec.filled<Module>(w * w, .Empty),
+    }
+}
+
+/// Width (and height) of the canvas in modules.
+pub fn Canvas.width(c: Canvas) -> u64 {
+    c.width
+}
+
+/// Convert possibly-negative coordinates `(x, y)` to a flat module index.
+priv fn Canvas.coords_to_index(c: Canvas, x: i64, y: i64) -> u64 {
+    let wi: i64 = c.width.to_i64()
+    let nx: u64 = (if x < 0i64 { x + wi } else { x }).to_u64()
+    let ny: u64 = (if y < 0i64 { y + wi } else { y }).to_u64()
+    ny * c.width + nx
+}
+
+/// Read the `Module` at `(x, y)` (negative coordinates wrap from the right/bottom edge).
+pub fn Canvas.get(c: Canvas, x: i64, y: i64) -> Module {
+    c.modules[c.coords_to_index(x, y)]
+}
+
+/// Write a functional (`Module.Masked`) color at `(x, y)`.
+pub fn Canvas.put(mut c: Canvas, x: i64, y: i64, color: Color) {
+    let idx: u64 = c.coords_to_index(x, y)
+    c.modules[idx] = .Masked(color)
+}
+
+/// Write an arbitrary `Module` state at `(x, y)`.
+pub fn Canvas.set_module(mut c: Canvas, x: i64, y: i64, m: Module) {
+    let idx: u64 = c.coords_to_index(x, y)
+    c.modules[idx] = m
+}
+
+/// Render the canvas into a diagnostic grid (`?` empty, `.` masked light, `#` masked dark, `-`/`*` unmasked).
+pub fn Canvas.to_debug_str(c: Canvas) -> str {
+    let w: u64 = c.width
+    let b: std.text.Builder = std.text.Builder.with_capacity(w * (w + 1u64))
+    for y in 0u64..w {
+        b.push_byte('\n')
+        for x in 0u64..w {
+            let ch: u8 = match c.modules[y * w + x] {
+                .Empty => '?',
+                .Masked(.Light) => '.',
+                .Masked(.Dark) => '#',
+                .Unmasked(.Light) => '-',
+                .Unmasked(.Dark) => '*',
+            }
+            b.push_byte(ch)
+        }
+    }
+    b.finish()
+}
+
+priv fn abs_i64(v: i64) -> i64 {
+    if v < 0i64 { -v } else { v }
+}
+
+/// Draw one 7x7 finder pattern + 1-module separator centered at `(cx, cy)`.
+priv fn Canvas.draw_finder_pattern_at(mut c: Canvas, cx: i64, cy: i64) {
+    let dx_left: i64 = if cx >= 0i64 { -3i64 } else { -4i64 }
+    let dx_right: i64 = if cx >= 0i64 { 4i64 } else { 3i64 }
+    let dy_top: i64 = if cy >= 0i64 { -3i64 } else { -4i64 }
+    let dy_bottom: i64 = if cy >= 0i64 { 4i64 } else { 3i64 }
+
+    let j: i64 = dy_top
+    while j <= dy_bottom {
+        let i: i64 = dx_left
+        while i <= dx_right {
+            let ai: i64 = abs_i64(i)
+            let aj: i64 = abs_i64(j)
+            let col: Color = if ai == 4i64 || aj == 4i64 {
+                .Light
+            } else if ai == 3i64 || aj == 3i64 {
+                .Dark
+            } else if ai == 2i64 || aj == 2i64 {
+                .Light
+            } else {
+                .Dark
+            }
+            c.put(cx + i, cy + j, col)
+            i += 1i64
+        }
+        j += 1i64
+    }
+}
+
+/// Draw finder patterns (3 corners for Normal QR, top-left for Micro QR).
+pub fn Canvas.draw_finder_patterns(mut c: Canvas) {
+    c.draw_finder_pattern_at(3i64, 3i64)
+    match c.version {
+        .Micro(_) => {}
+        .Normal(_) => {
+            c.draw_finder_pattern_at(-4i64, 3i64)
+            c.draw_finder_pattern_at(3i64, -4i64)
+        }
+    }
+}
+
+/// Draw one 5x5 alignment pattern centered at `(cx, cy)` if its center is currently `Empty`.
+priv fn Canvas.draw_alignment_pattern_at(mut c: Canvas, cx: i64, cy: i64) {
+    if c.get(cx, cy) != .Empty {
+        return
+    }
+    let j: i64 = -2i64
+    while j <= 2i64 {
+        let i: i64 = -2i64
+        while i <= 2i64 {
+            let ai: i64 = abs_i64(i)
+            let aj: i64 = abs_i64(j)
+            let col: Color = if ai == 2i64 || aj == 2i64 || (i == 0i64 && j == 0i64) {
+                .Dark
+            } else {
+                .Light
+            }
+            c.put(cx + i, cy + j, col)
+            i += 1i64
+        }
+        j += 1i64
+    }
+}
+
+/// Draw all alignment patterns for Normal versions `2..=40`.
+pub fn Canvas.draw_alignment_patterns(mut c: Canvas) {
+    match c.version {
+        .Micro(_) => {}
+        .Normal(a) => {
+            if a == 1u8 {
+                return
+            }
+            if a <= 6u8 {
+                c.draw_alignment_pattern_at(-7i64, -7i64)
+            } else {
+                let row: [u8; 7] = ALIGNMENT_POSITIONS_7_TO_40[a.to_u64() - 7u64]
+                for i in 0u64..7u64 {
+                    if row[i] == 0u8 {
+                        break
+                    }
+                    let ax: i64 = row[i].to_i64()
+                    for j in 0u64..7u64 {
+                        if row[j] == 0u8 {
+                            break
+                        }
+                        let ay: i64 = row[j].to_i64()
+                        c.draw_alignment_pattern_at(ax, ay)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Draw horizontal and vertical timing patterns.
+pub fn Canvas.draw_timing_patterns(mut c: Canvas) {
+    let w: i64 = c.width.to_i64()
+    let line_coord: i64 = match c.version {
+        .Micro(_) => 0i64,
+        .Normal(_) => 6i64,
+    }
+    let start: i64 = 8i64
+    let end: i64 = match c.version {
+        .Micro(_) => w - 1i64,
+        .Normal(_) => w - 9i64,
+    }
+    let k: i64 = start
+    while k <= end {
+        let col: Color = if (k & 1i64) == 0i64 { .Dark } else { .Light }
+        c.put(k, line_coord, col)
+        c.put(line_coord, k, col)
+        k += 1i64
+    }
+}
+
+/// Plot a big-endian bit pattern of length `bits` onto `coords`.
+priv fn Canvas.draw_bits_at(mut c: Canvas, number: u32, bits: u32, coords: [(i64, i64)]) {
+    let mask: u32 = 1u32 << (bits - 1u32)
+    for pt in coords {
+        let col: Color = if (mask & number) == 0u32 { .Light } else { .Dark }
+        c.put(pt.0, pt.1, col)
+        mask = mask >> 1u32
+    }
+}
+
+/// Draw the 15-bit format information pattern(s) and Normal QR dark module `(8, -8)`.
+priv fn Canvas.draw_format_info_number(mut c: Canvas, format_info: u16) {
+    let num: u32 = format_info.to_u32()
+    match c.version {
+        .Micro(_) => {
+            c.draw_bits_at(num, 15u32, FORMAT_COORDS_MICRO)
+        }
+        .Normal(_) => {
+            c.draw_bits_at(num, 15u32, FORMAT_COORDS_QR_MAIN)
+            c.draw_bits_at(num, 15u32, FORMAT_COORDS_QR_SIDE)
+            c.put(8i64, -8i64, .Dark)
+        }
+    }
+}
+
+/// Reserve format info strips before placing data modules.
+pub fn Canvas.draw_reserved_format_info(mut c: Canvas) {
+    c.draw_format_info_number(0u16)
+}
+
+/// Draw BCH(18,6) version information blocks for Normal versions `7..=40`.
+pub fn Canvas.draw_version_info_patterns(mut c: Canvas) {
+    match c.version {
+        .Micro(_) => {}
+        .Normal(a) => {
+            if a >= 7u8 {
+                let vi: u32 = bch_version_info(a)
+                c.draw_bits_at(vi, 18u32, VERSION_COORDS_BL)
+                c.draw_bits_at(vi, 18u32, VERSION_COORDS_TR)
+            }
+        }
+    }
+}
+
+/// Draw all functional patterns (finder, alignment, reserved format, timing, version).
+pub fn Canvas.draw_all_functional_patterns(mut c: Canvas) {
+    c.draw_finder_patterns()
+    c.draw_alignment_patterns()
+    c.draw_reserved_format_info()
+    c.draw_timing_patterns()
+    c.draw_version_info_patterns()
+}
+
+/// Zig-zag module placement cursor matching ISO/IEC 18004 §7.7.3.
+@derive(Copy)
+priv struct ZigZagCursor {
+    priv x: i64,
+    priv y: i64,
+    priv width: i64,
+    priv timing_col: i64,
+}
+
+priv fn ZigZagCursor.new(version: Version) -> ZigZagCursor {
+    let w: i64 = version.width().to_i64()
+    let tc: i64 = match version {
+        .Micro(_) => 0i64,
+        .Normal(_) => 6i64,
+    }
+    ZigZagCursor { x: w - 1i64, y: w - 1i64, width: w, timing_col: tc }
+}
+
+priv fn ZigZagCursor.next(mut z: ZigZagCursor) -> Option<(u64, u64)> {
+    let adj: i64 = if z.x <= z.timing_col { z.x + 1i64 } else { z.x }
+    if adj <= 0i64 {
+        return .None
+    }
+    let rx: u64 = z.x.to_u64()
+    let ry: u64 = z.y.to_u64()
+    let col_type: i64 = (z.width - adj) % 4i64
+
+    if col_type == 2i64 && z.y > 0i64 {
+        z.y -= 1i64
+        z.x += 1i64
+    } else if col_type == 0i64 && z.y < z.width - 1i64 {
+        z.y += 1i64
+        z.x += 1i64
+    } else if (col_type == 0i64 || col_type == 2i64) && z.x == z.timing_col + 1i64 {
+        z.x -= 2i64
+    } else {
+        z.x -= 1i64
+    }
+    .Some((rx, ry))
+}
+
+/// Return the full zig-zag coordinate sequence visited during data placement for `version`.
+pub fn zigzag_coordinates(version: Version) -> Vec<(u64, u64)> {
+    let w: u64 = version.width()
+    let out: Vec<(u64, u64)> = Vec.with_capacity(w * w)
+    let cur: ZigZagCursor = ZigZagCursor.new(version)
+    while true {
+        match cur.next() {
+            .Some(pt) => out.push(pt),
+            .None => break,
+        }
+    }
+    out
+}
+
+/// Extract up to `total_bits` unmasked data/EC bits from finalized row-major `content` in zig-zag order.
+priv fn zigzag_extract_bits(
+    content: [Color],
+    version: Version,
+    mask: MaskPattern,
+    total_bits: u64,
+) -> Vec<u8> {
+    let w: u64 = version.width()
+    let out: Vec<u8> = Vec.with_capacity(total_bits)
+    let cur: ZigZagCursor = ZigZagCursor.new(version)
+    while out.len() < total_bits {
+        match cur.next() {
+            .Some(pt) => {
+                if is_functional_module(version, pt.0, pt.1) {
+                    continue
+                }
+                let dark: bool = content[pt.1 * w + pt.0].is_dark()
+                let unmasked: bool = if mask.should_invert(pt.0, pt.1) { !dark } else { dark }
+                out.push(if unmasked { 1u8 } else { 0u8 })
+            }
+            .None => break,
+        }
+    }
+    out
+}
+
+priv fn Canvas.draw_codewords(
+    mut c: Canvas,
+    codewords: [u8],
+    half_last: bool,
+    mut cur: ZigZagCursor,
+) {
+    let n: u64 = codewords.len()
+    let last_word: u64 = if half_last && n > 0u64 { n - 1u64 } else { n }
+    for i in 0u64..n {
+        let byte: u8 = codewords[i]
+        let bits_count: u64 = if i == last_word { 4u64 } else { 8u64 }
+        for b in 0u64..bits_count {
+            let bit_pos: u8 = (7u64 - b).to_u8()
+            let col: Color = if ((byte >> bit_pos) & 1u8) == 0u8 { .Light } else { .Dark }
+            let placed: bool = false
+            while !placed {
+                match cur.next() {
+                    .Some(pt) => {
+                        let idx: u64 = pt.1 * c.width + pt.0
+                        if c.modules[idx] == .Empty {
+                            c.modules[idx] = .Unmasked(col)
+                            placed = true
+                        }
+                    }
+                    .None => return,
+                }
+            }
+        }
+    }
+}
+
+/// Place interleaved data and error-correction codewords onto empty canvas modules in zig-zag order.
+pub fn Canvas.draw_data(mut c: Canvas, data: [u8], ec: [u8]) {
+    let half_last: bool = match (c.version, c.ec_level) {
+        (.Micro(1u8), .L) => true,
+        (.Micro(3u8), .L) => true,
+        (.Micro(3u8), .M) => true,
+        _ => false,
+    }
+    let cur: ZigZagCursor = ZigZagCursor.new(c.version)
+    c.draw_codewords(data, half_last, mut cur)
+    c.draw_codewords(ec, false, mut cur)
+}
+
+/// Apply `pattern` to all non-functional modules and write the corresponding format info pattern.
+pub fn Canvas.apply_mask(mut c: Canvas, pattern: MaskPattern) fails { QrError } {
+    let w: u64 = c.width
+    for y in 0u64..w {
+        let row_base: u64 = y * w
+        for x in 0u64..w {
+            let idx: u64 = row_base + x
+            let inv: bool = pattern.should_invert(x, y)
+            c.modules[idx] = c.modules[idx].mask(inv)
+        }
+    }
+    let fmt: u16 = match c.version {
+        .Normal(_) => bch_format_info_qr(c.ec_level, pattern),
+        .Micro(a) => bch_format_info_micro(a, c.ec_level, pattern)?,
+    }
+    c.draw_format_info_number(fmt)
+}
+
+/// ISO/IEC 18004 Rule N1: runs of 5+ adjacent same-color modules contribute `len - 2` points.
+pub fn Canvas.penalty_adjacent(c: Canvas, is_horizontal: bool) -> u64 {
+    let w: u64 = c.width
+    let total: u64 = 0u64
+    let step: u64 = if is_horizontal { 1u64 } else { w }
+    let line_step: u64 = if is_horizontal { w } else { 1u64 }
+    let line_base: u64 = 0u64
+    for _ in 0u64..w {
+        let idx: u64 = line_base
+        let last_dark: bool = c.modules[idx].is_dark()
+        let run: u64 = 1u64
+        idx += step
+        for _ in 1u64..w {
+            let d: bool = c.modules[idx].is_dark()
+            if d == last_dark {
+                run += 1u64
+            } else {
+                if run >= 5u64 {
+                    total += run - 2u64
+                }
+                last_dark = d
+                run = 1u64
+            }
+            idx += step
+        }
+        if run >= 5u64 {
+            total += run - 2u64
+        }
+        line_base += line_step
+    }
+    total
+}
+
+/// ISO/IEC 18004 Rule N2: every 2x2 block of identical color contributes 3 points.
+pub fn Canvas.penalty_blocks(c: Canvas) -> u64 {
+    let w: u64 = c.width
+    let total: u64 = 0u64
+    for y in 0u64..(w - 1u64) {
+        let r0: u64 = y * w
+        let r1: u64 = r0 + w
+        for x in 0u64..(w - 1u64) {
+            let a: bool = c.modules[r0 + x].is_dark()
+            if a == c.modules[r0 + x + 1u64].is_dark()
+                && a == c.modules[r1 + x].is_dark()
+                && a == c.modules[r1 + x + 1u64].is_dark()
+            {
+                total += 3u64
+            }
+        }
+    }
+    total
+}
+
+/// ISO/IEC 18004 Rule N3: finder-like `1011101` flanked by 4 light modules (`10111010000` /
+/// `00001011101`, including the surrounding quiet zone) contributes 40 points each.
+/// Subtracts the constant `360` contributed by the 3 genuine finder patterns along each axis.
+pub fn Canvas.penalty_finder(c: Canvas, is_horizontal: bool) -> u64 {
+    let w: u64 = c.width
+    let total: u64 = 0u64
+    if w < 7u64 {
+        return 0u64
+    }
+    let step: u64 = if is_horizontal { 1u64 } else { w }
+    let line_step: u64 = if is_horizontal { w } else { 1u64 }
+    let limit: u64 = w - 6u64
+    let line_base: u64 = 0u64
+
+    for _ in 0u64..w {
+        let p: u64 = line_base
+        for j in 0u64..limit {
+            if c.modules[p].is_dark()
+                && !c.modules[p + step].is_dark()
+                && c.modules[p + step * 2u64].is_dark()
+                && c.modules[p + step * 3u64].is_dark()
+                && c.modules[p + step * 4u64].is_dark()
+                && !c.modules[p + step * 5u64].is_dark()
+                && c.modules[p + step * 6u64].is_dark()
+            {
+                let left_clear: bool = true
+                let l_start: u64 = if j >= 4u64 { j - 4u64 } else { 0u64 }
+                for k in l_start..j {
+                    if c.modules[line_base + k * step].is_dark() {
+                        left_clear = false
+                        break
+                    }
+                }
+                if left_clear {
+                    total += 40u64
+                } else {
+                    let right_clear: bool = true
+                    let r_end: u64 = if j + 11u64 <= w { j + 11u64 } else { w }
+                    for k in (j + 7u64)..r_end {
+                        if c.modules[line_base + k * step].is_dark() {
+                            right_clear = false
+                            break
+                        }
+                    }
+                    if right_clear {
+                        total += 40u64
+                    }
+                }
+            }
+            p += step
+        }
+        line_base += line_step
+    }
+    if total >= 360u64 { total - 360u64 } else { 0u64 }
+}
+
+/// ISO/IEC 18004 Rule N4: dark/light proportion penalty (deviation from 50% dark modules).
+pub fn Canvas.penalty_balance(c: Canvas) -> u64 {
+    let dark: u64 = 0u64
+    let total: u64 = c.modules.len()
+    for m in c.modules {
+        if m.is_dark() {
+            dark += 1u64
+        }
+    }
+    let ratio: u64 = (dark * 200u64) / total
+    if ratio >= 100u64 { ratio - 100u64 } else { 100u64 - ratio }
+}
+
+/// Micro QR light-side penalty (equivalent to `16 * width - ISO_efficiency_score`).
+pub fn Canvas.penalty_micro_sides(c: Canvas) -> u64 {
+    let w: u64 = c.width
+    let h: u64 = 0u64
+    let v: u64 = 0u64
+    for j in 1u64..w {
+        if !c.modules[(w - 1u64) * w + j].is_dark() {
+            h += 1u64
+        }
+        if !c.modules[j * w + (w - 1u64)].is_dark() {
+            v += 1u64
+        }
+    }
+    let mx: u64 = if h >= v { h } else { v }
+    h + v + 15u64 * mx
+}
+
+/// Compute total ISO/IEC 18004 penalty score for this masked canvas (lower is better).
+pub fn Canvas.penalty_score(c: Canvas) -> u64 {
+    match c.version {
+        .Normal(_) => {
+            c.penalty_adjacent(true)
+                + c.penalty_adjacent(false)
+                + c.penalty_blocks()
+                + c.penalty_finder(true)
+                + c.penalty_finder(false)
+                + c.penalty_balance()
+        }
+        .Micro(_) => c.penalty_micro_sides(),
+    }
+}
+
+priv const QR_MASKS: [MaskPattern; 8] = [
+    .Checkerboard,
+    .HorizontalLines,
+    .VerticalLines,
+    .DiagonalLines,
+    .LargeCheckerboard,
+    .Fields,
+    .Diamonds,
+    .Meadow,
+]
+
+priv const MICRO_QR_MASKS: [MaskPattern; 4] = [
+    .HorizontalLines,
+    .LargeCheckerboard,
+    .Diamonds,
+    .Meadow,
+]
+
+/// Evaluate all legal masks (8 for Normal QR, 4 for Micro QR) and return the canvas
+/// with the lowest ISO penalty score along with the winning `MaskPattern`.
+pub fn Canvas.apply_best_mask(c: Canvas) -> (Canvas, MaskPattern) fails { QrError } {
+    let best_score: u64 = std.u64.MAX
+    let best_mask: MaskPattern = match c.version {
+        .Normal(_) => .Checkerboard,
+        .Micro(_) => .HorizontalLines,
+    }
+    let best_canvas: Canvas = Canvas.new(c.version, c.ec_level)
+
+    match c.version {
+        .Normal(_) => {
+            for pat in QR_MASKS {
+                let candidate: Canvas = c.clone()
+                candidate.apply_mask(pat)?
+                let score: u64 = candidate.penalty_score()
+                if score < best_score {
+                    best_score = score
+                    best_mask = pat
+                    best_canvas = move candidate
+                }
+            }
+        }
+        .Micro(_) => {
+            for pat in MICRO_QR_MASKS {
+                let candidate: Canvas = c.clone()
+                candidate.apply_mask(pat)?
+                let score: u64 = candidate.penalty_score()
+                if score < best_score {
+                    best_score = score
+                    best_mask = pat
+                    best_canvas = move candidate
+                }
+            }
+        }
+    }
+    (move best_canvas, best_mask)
+}
+
+/// Consume the canvas and extract its finalized `Vec<Color>` in row-major order.
+pub fn Canvas.into_colors(move c: Canvas) -> Vec<Color> {
+    let out: Vec<Color> = Vec.with_capacity(c.modules.len())
+    for m in c.modules {
+        out.push(m.color())
+    }
+    out
+}

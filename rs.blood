@@ -1,0 +1,588 @@
+/// Reed-Solomon GF(256) arithmetic (primitive polynomial `0x11D`: `x^8 + x^4 + x^3 + x^2 + 1`),
+/// generator polynomial synthesis, codeword encoding, syndrome verification, and
+/// ISO/IEC 18004 block interleaving / deinterleaving tables for Versions 1..=40 and Micro M1..=M4.
+namespace qrcode
+
+/// `GF_EXP[n] = alpha^n` in GF(256) under primitive polynomial `x^8 + x^4 + x^3 + x^2 + 1` (`0x11D`).
+pub const GF_EXP: [u8; 256] = [
+    0x01u8, 0x02u8, 0x04u8, 0x08u8, 0x10u8, 0x20u8, 0x40u8, 0x80u8,
+    0x1du8, 0x3au8, 0x74u8, 0xe8u8, 0xcdu8, 0x87u8, 0x13u8, 0x26u8,
+    0x4cu8, 0x98u8, 0x2du8, 0x5au8, 0xb4u8, 0x75u8, 0xeau8, 0xc9u8,
+    0x8fu8, 0x03u8, 0x06u8, 0x0cu8, 0x18u8, 0x30u8, 0x60u8, 0xc0u8,
+    0x9du8, 0x27u8, 0x4eu8, 0x9cu8, 0x25u8, 0x4au8, 0x94u8, 0x35u8,
+    0x6au8, 0xd4u8, 0xb5u8, 0x77u8, 0xeeu8, 0xc1u8, 0x9fu8, 0x23u8,
+    0x46u8, 0x8cu8, 0x05u8, 0x0au8, 0x14u8, 0x28u8, 0x50u8, 0xa0u8,
+    0x5du8, 0xbau8, 0x69u8, 0xd2u8, 0xb9u8, 0x6fu8, 0xdeu8, 0xa1u8,
+    0x5fu8, 0xbeu8, 0x61u8, 0xc2u8, 0x99u8, 0x2fu8, 0x5eu8, 0xbcu8,
+    0x65u8, 0xcau8, 0x89u8, 0x0fu8, 0x1eu8, 0x3cu8, 0x78u8, 0xf0u8,
+    0xfdu8, 0xe7u8, 0xd3u8, 0xbbu8, 0x6bu8, 0xd6u8, 0xb1u8, 0x7fu8,
+    0xfeu8, 0xe1u8, 0xdfu8, 0xa3u8, 0x5bu8, 0xb6u8, 0x71u8, 0xe2u8,
+    0xd9u8, 0xafu8, 0x43u8, 0x86u8, 0x11u8, 0x22u8, 0x44u8, 0x88u8,
+    0x0du8, 0x1au8, 0x34u8, 0x68u8, 0xd0u8, 0xbdu8, 0x67u8, 0xceu8,
+    0x81u8, 0x1fu8, 0x3eu8, 0x7cu8, 0xf8u8, 0xedu8, 0xc7u8, 0x93u8,
+    0x3bu8, 0x76u8, 0xecu8, 0xc5u8, 0x97u8, 0x33u8, 0x66u8, 0xccu8,
+    0x85u8, 0x17u8, 0x2eu8, 0x5cu8, 0xb8u8, 0x6du8, 0xdau8, 0xa9u8,
+    0x4fu8, 0x9eu8, 0x21u8, 0x42u8, 0x84u8, 0x15u8, 0x2au8, 0x54u8,
+    0xa8u8, 0x4du8, 0x9au8, 0x29u8, 0x52u8, 0xa4u8, 0x55u8, 0xaau8,
+    0x49u8, 0x92u8, 0x39u8, 0x72u8, 0xe4u8, 0xd5u8, 0xb7u8, 0x73u8,
+    0xe6u8, 0xd1u8, 0xbfu8, 0x63u8, 0xc6u8, 0x91u8, 0x3fu8, 0x7eu8,
+    0xfcu8, 0xe5u8, 0xd7u8, 0xb3u8, 0x7bu8, 0xf6u8, 0xf1u8, 0xffu8,
+    0xe3u8, 0xdbu8, 0xabu8, 0x4bu8, 0x96u8, 0x31u8, 0x62u8, 0xc4u8,
+    0x95u8, 0x37u8, 0x6eu8, 0xdcu8, 0xa5u8, 0x57u8, 0xaeu8, 0x41u8,
+    0x82u8, 0x19u8, 0x32u8, 0x64u8, 0xc8u8, 0x8du8, 0x07u8, 0x0eu8,
+    0x1cu8, 0x38u8, 0x70u8, 0xe0u8, 0xddu8, 0xa7u8, 0x53u8, 0xa6u8,
+    0x51u8, 0xa2u8, 0x59u8, 0xb2u8, 0x79u8, 0xf2u8, 0xf9u8, 0xefu8,
+    0xc3u8, 0x9bu8, 0x2bu8, 0x56u8, 0xacu8, 0x45u8, 0x8au8, 0x09u8,
+    0x12u8, 0x24u8, 0x48u8, 0x90u8, 0x3du8, 0x7au8, 0xf4u8, 0xf5u8,
+    0xf7u8, 0xf3u8, 0xfbu8, 0xebu8, 0xcbu8, 0x8bu8, 0x0bu8, 0x16u8,
+    0x2cu8, 0x58u8, 0xb0u8, 0x7du8, 0xfau8, 0xe9u8, 0xcfu8, 0x83u8,
+    0x1bu8, 0x36u8, 0x6cu8, 0xd8u8, 0xadu8, 0x47u8, 0x8eu8, 0x01u8,
+]
+
+/// `GF_LOG[x] = log_alpha(x)` in GF(256); `GF_LOG[0] = 0xFF` sentinel.
+pub const GF_LOG: [u8; 256] = [
+    0xffu8, 0x00u8, 0x01u8, 0x19u8, 0x02u8, 0x32u8, 0x1au8, 0xc6u8,
+    0x03u8, 0xdfu8, 0x33u8, 0xeeu8, 0x1bu8, 0x68u8, 0xc7u8, 0x4bu8,
+    0x04u8, 0x64u8, 0xe0u8, 0x0eu8, 0x34u8, 0x8du8, 0xefu8, 0x81u8,
+    0x1cu8, 0xc1u8, 0x69u8, 0xf8u8, 0xc8u8, 0x08u8, 0x4cu8, 0x71u8,
+    0x05u8, 0x8au8, 0x65u8, 0x2fu8, 0xe1u8, 0x24u8, 0x0fu8, 0x21u8,
+    0x35u8, 0x93u8, 0x8eu8, 0xdau8, 0xf0u8, 0x12u8, 0x82u8, 0x45u8,
+    0x1du8, 0xb5u8, 0xc2u8, 0x7du8, 0x6au8, 0x27u8, 0xf9u8, 0xb9u8,
+    0xc9u8, 0x9au8, 0x09u8, 0x78u8, 0x4du8, 0xe4u8, 0x72u8, 0xa6u8,
+    0x06u8, 0xbfu8, 0x8bu8, 0x62u8, 0x66u8, 0xddu8, 0x30u8, 0xfdu8,
+    0xe2u8, 0x98u8, 0x25u8, 0xb3u8, 0x10u8, 0x91u8, 0x22u8, 0x88u8,
+    0x36u8, 0xd0u8, 0x94u8, 0xceu8, 0x8fu8, 0x96u8, 0xdbu8, 0xbdu8,
+    0xf1u8, 0xd2u8, 0x13u8, 0x5cu8, 0x83u8, 0x38u8, 0x46u8, 0x40u8,
+    0x1eu8, 0x42u8, 0xb6u8, 0xa3u8, 0xc3u8, 0x48u8, 0x7eu8, 0x6eu8,
+    0x6bu8, 0x3au8, 0x28u8, 0x54u8, 0xfau8, 0x85u8, 0xbau8, 0x3du8,
+    0xcau8, 0x5eu8, 0x9bu8, 0x9fu8, 0x0au8, 0x15u8, 0x79u8, 0x2bu8,
+    0x4eu8, 0xd4u8, 0xe5u8, 0xacu8, 0x73u8, 0xf3u8, 0xa7u8, 0x57u8,
+    0x07u8, 0x70u8, 0xc0u8, 0xf7u8, 0x8cu8, 0x80u8, 0x63u8, 0x0du8,
+    0x67u8, 0x4au8, 0xdeu8, 0xedu8, 0x31u8, 0xc5u8, 0xfeu8, 0x18u8,
+    0xe3u8, 0xa5u8, 0x99u8, 0x77u8, 0x26u8, 0xb8u8, 0xb4u8, 0x7cu8,
+    0x11u8, 0x44u8, 0x92u8, 0xd9u8, 0x23u8, 0x20u8, 0x89u8, 0x2eu8,
+    0x37u8, 0x3fu8, 0xd1u8, 0x5bu8, 0x95u8, 0xbcu8, 0xcfu8, 0xcdu8,
+    0x90u8, 0x87u8, 0x97u8, 0xb2u8, 0xdcu8, 0xfcu8, 0xbeu8, 0x61u8,
+    0xf2u8, 0x56u8, 0xd3u8, 0xabu8, 0x14u8, 0x2au8, 0x5du8, 0x9eu8,
+    0x84u8, 0x3cu8, 0x39u8, 0x53u8, 0x47u8, 0x6du8, 0x41u8, 0xa2u8,
+    0x1fu8, 0x2du8, 0x43u8, 0xd8u8, 0xb7u8, 0x7bu8, 0xa4u8, 0x76u8,
+    0xc4u8, 0x17u8, 0x49u8, 0xecu8, 0x7fu8, 0x0cu8, 0x6fu8, 0xf6u8,
+    0x6cu8, 0xa1u8, 0x3bu8, 0x52u8, 0x29u8, 0x9du8, 0x55u8, 0xaau8,
+    0xfbu8, 0x60u8, 0x86u8, 0xb1u8, 0xbbu8, 0xccu8, 0x3eu8, 0x5au8,
+    0xcbu8, 0x59u8, 0x5fu8, 0xb0u8, 0x9cu8, 0xa9u8, 0xa0u8, 0x51u8,
+    0x0bu8, 0xf5u8, 0x16u8, 0xebu8, 0x7au8, 0x75u8, 0x2cu8, 0xd7u8,
+    0x4fu8, 0xaeu8, 0xd5u8, 0xe9u8, 0xe6u8, 0xe7u8, 0xadu8, 0xe8u8,
+    0x74u8, 0xd6u8, 0xf4u8, 0xeau8, 0xa8u8, 0x50u8, 0x58u8, 0xafu8,
+]
+
+/// Multiply two elements in GF(256) (`0x11D`).
+pub fn gf_mul(a: u8, b: u8) -> u8 {
+    if a == 0u8 || b == 0u8 {
+        return 0u8
+    }
+    let s: u64 = GF_LOG[a.to_u64()].to_u64() + GF_LOG[b.to_u64()].to_u64()
+    GF_EXP[s % 255u64]
+}
+
+/// Compute `alpha^exp` in GF(256).
+pub fn gf_pow(exp: u64) -> u8 {
+    GF_EXP[exp % 255u64]
+}
+
+/// Multiplicative inverse of a non-zero element in GF(256) (`0` maps to `0`).
+pub fn gf_inv(a: u8) -> u8 {
+    if a == 0u8 {
+        return 0u8
+    }
+    let log_a: u64 = GF_LOG[a.to_u64()].to_u64()
+    GF_EXP[(255u64 - log_a) % 255u64]
+}
+
+/// Build the Reed-Solomon generator polynomial of degree `ec_len`:
+/// `g(x) = (x - alpha^0)(x - alpha^1)...(x - alpha^(ec_len - 1))`.
+/// Returns coefficients in descending degree order (`len == ec_len + 1`, leading coeff `1`).
+pub fn rs_generator_poly(ec_len: u64) -> Vec<u8> {
+    let gen: Vec<u8> = Vec.with_capacity(ec_len + 1u64)
+    gen.push(1u8)
+    for i in 0u64..ec_len {
+        let root: u8 = GF_EXP[i % 255u64]
+        let prev_len: u64 = gen.len()
+        gen.push(0u8)
+        // Multiply `gen` by `(x - root)` = `(x + root)` in GF(256), high-to-low.
+        loop (j: u64 = prev_len) {
+            if j == 0u64 {
+                break
+            }
+            let idx: u64 = j - 1u64
+            let shifted: u8 = gf_mul(gen[idx], root)
+            gen[j] = gen[j] ^ shifted
+            continue(idx)
+        }
+    }
+    gen
+}
+
+/// Build the log-form denominator coefficients (dropping the leading `1` term) matching
+/// ISO/IEC 18004 Annex A and `qrcode-rust`'s `GENERATOR_POLYNOMIALS[ec_len]`.
+pub fn rs_generator_log_poly(ec_len: u64) -> Vec<u8> {
+    let poly: Vec<u8> = rs_generator_poly(ec_len)
+    let logs: Vec<u8> = Vec.with_capacity(ec_len)
+    for i in 1u64..=ec_len {
+        logs.push(GF_LOG[poly[i].to_u64()])
+    }
+    logs
+}
+
+priv fn rs_encode_with_gen(data: [u8], gen_logs: [u8]) -> Vec<u8> {
+    let ec_len: u64 = gen_logs.len()
+    if ec_len == 0u64 {
+        return []
+    }
+    let data_len: u64 = data.len()
+    let rem: Vec<u8> = Vec.with_capacity(data_len + ec_len)
+    for i in 0u64..data_len {
+        rem.push(data[i])
+    }
+    for _ in 0u64..ec_len {
+        rem.push(0u8)
+    }
+
+    for i in 0u64..data_len {
+        let lead: u8 = rem[i]
+        if lead == 0u8 {
+            continue
+        }
+        let log_lead: u64 = GF_LOG[lead.to_u64()].to_u64()
+        let base: u64 = i + 1u64
+        for j in 0u64..ec_len {
+            let s: u64 = gen_logs[j].to_u64() + log_lead
+            let exp_idx: u64 = if s >= 255u64 { s - 255u64 } else { s }
+            rem[base + j] = rem[base + j] ^ GF_EXP[exp_idx]
+        }
+    }
+
+    let out: Vec<u8> = Vec.with_capacity(ec_len)
+    for j in 0u64..ec_len {
+        out.push(rem[data_len + j])
+    }
+    out
+}
+
+/// Compute `ec_len` Reed-Solomon error correction bytes for `data` over GF(256).
+pub fn rs_encode(data: [u8], ec_len: u64) -> Vec<u8> {
+    if ec_len == 0u64 {
+        return []
+    }
+    let gen_logs: Vec<u8> = rs_generator_log_poly(ec_len)
+    rs_encode_with_gen(data, gen_logs.view_of())
+}
+
+/// Evaluate the `ec_len` Reed-Solomon syndromes `S_k = C(alpha^k)` for `k = 0..ec_len`.
+/// Every valid RS codeword has all `ec_len` syndromes equal to `0`.
+pub fn rs_syndromes(codeword: [u8], ec_len: u64) -> Vec<u8> {
+    let syn: Vec<u8> = Vec.with_capacity(ec_len)
+    let n: u64 = codeword.len()
+    for k in 0u64..ec_len {
+        let log_k: u64 = k % 255u64
+        let acc: u8 = 0u8
+        for i in 0u64..n {
+            let prod: u8 = if acc == 0u8 {
+                0u8
+            } else {
+                let s: u64 = GF_LOG[acc.to_u64()].to_u64() + log_k
+                GF_EXP[if s >= 255u64 { s - 255u64 } else { s }]
+            }
+            acc = prod ^ codeword[i]
+        }
+        syn.push(acc)
+    }
+    syn
+}
+
+/// Return `true` iff `data || ec` has all zero Reed-Solomon syndromes.
+pub fn rs_verify(data: [u8], ec: [u8]) -> bool {
+    let ec_len: u64 = ec.len()
+    let data_len: u64 = data.len()
+    for k in 0u64..ec_len {
+        let log_k: u64 = k % 255u64
+        let acc: u8 = 0u8
+        for i in 0u64..data_len {
+            let prod: u8 = if acc == 0u8 {
+                0u8
+            } else {
+                let s: u64 = GF_LOG[acc.to_u64()].to_u64() + log_k
+                GF_EXP[if s >= 255u64 { s - 255u64 } else { s }]
+            }
+            acc = prod ^ data[i]
+        }
+        for i in 0u64..ec_len {
+            let prod: u8 = if acc == 0u8 {
+                0u8
+            } else {
+                let s: u64 = GF_LOG[acc.to_u64()].to_u64() + log_k
+                GF_EXP[if s >= 255u64 { s - 255u64 } else { s }]
+            }
+            acc = prod ^ ec[i]
+        }
+        if acc != 0u8 {
+            return false
+        }
+    }
+    true
+}
+
+/// ISO/IEC 18004 Table 7: maximum data bit capacity for Normal 1..=40 (rows 0..40)
+/// and Micro M1..=M4 (rows 40..44), columns `[L, M, Q, H]`. `0` means unsupported.
+pub const DATA_BIT_CAPACITIES: [[u64; 4]; 44] = [
+    [152u64, 128u64, 104u64, 72u64],
+    [272u64, 224u64, 176u64, 128u64],
+    [440u64, 352u64, 272u64, 208u64],
+    [640u64, 512u64, 384u64, 288u64],
+    [864u64, 688u64, 496u64, 368u64],
+    [1088u64, 864u64, 608u64, 480u64],
+    [1248u64, 992u64, 704u64, 528u64],
+    [1552u64, 1232u64, 880u64, 688u64],
+    [1856u64, 1456u64, 1056u64, 800u64],
+    [2192u64, 1728u64, 1232u64, 976u64],
+    [2592u64, 2032u64, 1440u64, 1120u64],
+    [2960u64, 2320u64, 1648u64, 1264u64],
+    [3424u64, 2672u64, 1952u64, 1440u64],
+    [3688u64, 2920u64, 2088u64, 1576u64],
+    [4184u64, 3320u64, 2360u64, 1784u64],
+    [4712u64, 3624u64, 2600u64, 2024u64],
+    [5176u64, 4056u64, 2936u64, 2264u64],
+    [5768u64, 4504u64, 3176u64, 2504u64],
+    [6360u64, 5016u64, 3560u64, 2728u64],
+    [6888u64, 5352u64, 3880u64, 3080u64],
+    [7456u64, 5712u64, 4096u64, 3248u64],
+    [8048u64, 6256u64, 4544u64, 3536u64],
+    [8752u64, 6880u64, 4912u64, 3712u64],
+    [9392u64, 7312u64, 5312u64, 4112u64],
+    [10208u64, 8000u64, 5744u64, 4304u64],
+    [10960u64, 8496u64, 6032u64, 4768u64],
+    [11744u64, 9024u64, 6464u64, 5024u64],
+    [12248u64, 9544u64, 6968u64, 5288u64],
+    [13048u64, 10136u64, 7288u64, 5608u64],
+    [13880u64, 10984u64, 7880u64, 5960u64],
+    [14744u64, 11640u64, 8264u64, 6344u64],
+    [15640u64, 12328u64, 8920u64, 6760u64],
+    [16568u64, 13048u64, 9368u64, 7208u64],
+    [17528u64, 13800u64, 9848u64, 7688u64],
+    [18448u64, 14496u64, 10288u64, 7888u64],
+    [19472u64, 15312u64, 10832u64, 8432u64],
+    [20528u64, 15936u64, 11408u64, 8768u64],
+    [21616u64, 16816u64, 12016u64, 9136u64],
+    [22496u64, 17728u64, 12656u64, 9776u64],
+    [23648u64, 18672u64, 13328u64, 10208u64],
+    [20u64, 0u64, 0u64, 0u64],
+    [40u64, 32u64, 0u64, 0u64],
+    [84u64, 68u64, 0u64, 0u64],
+    [128u64, 112u64, 80u64, 0u64],
+]
+
+/// ISO/IEC 18004 Table 9: EC codewords per block for Normal 1..=40 and Micro M1..=M4.
+pub const EC_BYTES_PER_BLOCK: [[u64; 4]; 44] = [
+    [7u64, 10u64, 13u64, 17u64],
+    [10u64, 16u64, 22u64, 28u64],
+    [15u64, 26u64, 18u64, 22u64],
+    [20u64, 18u64, 26u64, 16u64],
+    [26u64, 24u64, 18u64, 22u64],
+    [18u64, 16u64, 24u64, 28u64],
+    [20u64, 18u64, 18u64, 26u64],
+    [24u64, 22u64, 22u64, 26u64],
+    [30u64, 22u64, 20u64, 24u64],
+    [18u64, 26u64, 24u64, 28u64],
+    [20u64, 30u64, 28u64, 24u64],
+    [24u64, 22u64, 26u64, 28u64],
+    [26u64, 22u64, 24u64, 22u64],
+    [30u64, 24u64, 20u64, 24u64],
+    [22u64, 24u64, 30u64, 24u64],
+    [24u64, 28u64, 24u64, 30u64],
+    [28u64, 28u64, 28u64, 28u64],
+    [30u64, 26u64, 28u64, 28u64],
+    [28u64, 26u64, 26u64, 26u64],
+    [28u64, 26u64, 30u64, 28u64],
+    [28u64, 26u64, 28u64, 30u64],
+    [28u64, 28u64, 30u64, 24u64],
+    [30u64, 28u64, 30u64, 30u64],
+    [30u64, 28u64, 30u64, 30u64],
+    [26u64, 28u64, 30u64, 30u64],
+    [28u64, 28u64, 28u64, 30u64],
+    [30u64, 28u64, 30u64, 30u64],
+    [30u64, 28u64, 30u64, 30u64],
+    [30u64, 28u64, 30u64, 30u64],
+    [30u64, 28u64, 30u64, 30u64],
+    [30u64, 28u64, 30u64, 30u64],
+    [30u64, 28u64, 30u64, 30u64],
+    [30u64, 28u64, 30u64, 30u64],
+    [30u64, 28u64, 30u64, 30u64],
+    [30u64, 28u64, 30u64, 30u64],
+    [30u64, 28u64, 30u64, 30u64],
+    [30u64, 28u64, 30u64, 30u64],
+    [30u64, 28u64, 30u64, 30u64],
+    [30u64, 28u64, 30u64, 30u64],
+    [30u64, 28u64, 30u64, 30u64],
+    [2u64, 0u64, 0u64, 0u64],
+    [5u64, 6u64, 0u64, 0u64],
+    [6u64, 8u64, 0u64, 0u64],
+    [8u64, 10u64, 14u64, 0u64],
+]
+
+/// ISO/IEC 18004 Table 9: block layout `[block_1_size, block_1_count, block_2_size, block_2_count]`.
+pub const DATA_BLOCKS_SPEC: [[[u64; 4]; 4]; 44] = [
+    [[19u64, 1u64, 0u64, 0u64], [16u64, 1u64, 0u64, 0u64], [13u64, 1u64, 0u64, 0u64], [9u64, 1u64, 0u64, 0u64]],
+    [[34u64, 1u64, 0u64, 0u64], [28u64, 1u64, 0u64, 0u64], [22u64, 1u64, 0u64, 0u64], [16u64, 1u64, 0u64, 0u64]],
+    [[55u64, 1u64, 0u64, 0u64], [44u64, 1u64, 0u64, 0u64], [17u64, 2u64, 0u64, 0u64], [13u64, 2u64, 0u64, 0u64]],
+    [[80u64, 1u64, 0u64, 0u64], [32u64, 2u64, 0u64, 0u64], [24u64, 2u64, 0u64, 0u64], [9u64, 4u64, 0u64, 0u64]],
+    [[108u64, 1u64, 0u64, 0u64], [43u64, 2u64, 0u64, 0u64], [15u64, 2u64, 16u64, 2u64], [11u64, 2u64, 12u64, 2u64]],
+    [[68u64, 2u64, 0u64, 0u64], [27u64, 4u64, 0u64, 0u64], [19u64, 4u64, 0u64, 0u64], [15u64, 4u64, 0u64, 0u64]],
+    [[78u64, 2u64, 0u64, 0u64], [31u64, 4u64, 0u64, 0u64], [14u64, 2u64, 15u64, 4u64], [13u64, 4u64, 14u64, 1u64]],
+    [[97u64, 2u64, 0u64, 0u64], [38u64, 2u64, 39u64, 2u64], [18u64, 4u64, 19u64, 2u64], [14u64, 4u64, 15u64, 2u64]],
+    [[116u64, 2u64, 0u64, 0u64], [36u64, 3u64, 37u64, 2u64], [16u64, 4u64, 17u64, 4u64], [12u64, 4u64, 13u64, 4u64]],
+    [[68u64, 2u64, 69u64, 2u64], [43u64, 4u64, 44u64, 1u64], [19u64, 6u64, 20u64, 2u64], [15u64, 6u64, 16u64, 2u64]],
+    [[81u64, 4u64, 0u64, 0u64], [50u64, 1u64, 51u64, 4u64], [22u64, 4u64, 23u64, 4u64], [12u64, 3u64, 13u64, 8u64]],
+    [[92u64, 2u64, 93u64, 2u64], [36u64, 6u64, 37u64, 2u64], [20u64, 4u64, 21u64, 6u64], [14u64, 7u64, 15u64, 4u64]],
+    [[107u64, 4u64, 0u64, 0u64], [37u64, 8u64, 38u64, 1u64], [20u64, 8u64, 21u64, 4u64], [11u64, 12u64, 12u64, 4u64]],
+    [[115u64, 3u64, 116u64, 1u64], [40u64, 4u64, 41u64, 5u64], [16u64, 11u64, 17u64, 5u64], [12u64, 11u64, 13u64, 5u64]],
+    [[87u64, 5u64, 88u64, 1u64], [41u64, 5u64, 42u64, 5u64], [24u64, 5u64, 25u64, 7u64], [12u64, 11u64, 13u64, 7u64]],
+    [[98u64, 5u64, 99u64, 1u64], [45u64, 7u64, 46u64, 3u64], [19u64, 15u64, 20u64, 2u64], [15u64, 3u64, 16u64, 13u64]],
+    [[107u64, 1u64, 108u64, 5u64], [46u64, 10u64, 47u64, 1u64], [22u64, 1u64, 23u64, 15u64], [14u64, 2u64, 15u64, 17u64]],
+    [[120u64, 5u64, 121u64, 1u64], [43u64, 9u64, 44u64, 4u64], [22u64, 17u64, 23u64, 1u64], [14u64, 2u64, 15u64, 19u64]],
+    [[113u64, 3u64, 114u64, 4u64], [44u64, 3u64, 45u64, 11u64], [21u64, 17u64, 22u64, 4u64], [13u64, 9u64, 14u64, 16u64]],
+    [[107u64, 3u64, 108u64, 5u64], [41u64, 3u64, 42u64, 13u64], [24u64, 15u64, 25u64, 5u64], [15u64, 15u64, 16u64, 10u64]],
+    [[116u64, 4u64, 117u64, 4u64], [42u64, 17u64, 0u64, 0u64], [22u64, 17u64, 23u64, 6u64], [16u64, 19u64, 17u64, 6u64]],
+    [[111u64, 2u64, 112u64, 7u64], [46u64, 17u64, 0u64, 0u64], [24u64, 7u64, 25u64, 16u64], [13u64, 34u64, 0u64, 0u64]],
+    [[121u64, 4u64, 122u64, 5u64], [47u64, 4u64, 48u64, 14u64], [24u64, 11u64, 25u64, 14u64], [15u64, 16u64, 16u64, 14u64]],
+    [[117u64, 6u64, 118u64, 4u64], [45u64, 6u64, 46u64, 14u64], [24u64, 11u64, 25u64, 16u64], [16u64, 30u64, 17u64, 2u64]],
+    [[106u64, 8u64, 107u64, 4u64], [47u64, 8u64, 48u64, 13u64], [24u64, 7u64, 25u64, 22u64], [15u64, 22u64, 16u64, 13u64]],
+    [[114u64, 10u64, 115u64, 2u64], [46u64, 19u64, 47u64, 4u64], [22u64, 28u64, 23u64, 6u64], [16u64, 33u64, 17u64, 4u64]],
+    [[122u64, 8u64, 123u64, 4u64], [45u64, 22u64, 46u64, 3u64], [23u64, 8u64, 24u64, 26u64], [15u64, 12u64, 16u64, 28u64]],
+    [[117u64, 3u64, 118u64, 10u64], [45u64, 3u64, 46u64, 23u64], [24u64, 4u64, 25u64, 31u64], [15u64, 11u64, 16u64, 31u64]],
+    [[116u64, 7u64, 117u64, 7u64], [45u64, 21u64, 46u64, 7u64], [23u64, 1u64, 24u64, 37u64], [15u64, 19u64, 16u64, 26u64]],
+    [[115u64, 5u64, 116u64, 10u64], [47u64, 19u64, 48u64, 10u64], [24u64, 15u64, 25u64, 25u64], [15u64, 23u64, 16u64, 25u64]],
+    [[115u64, 13u64, 116u64, 3u64], [46u64, 2u64, 47u64, 29u64], [24u64, 42u64, 25u64, 1u64], [15u64, 23u64, 16u64, 28u64]],
+    [[115u64, 17u64, 0u64, 0u64], [46u64, 10u64, 47u64, 23u64], [24u64, 10u64, 25u64, 35u64], [15u64, 19u64, 16u64, 35u64]],
+    [[115u64, 17u64, 116u64, 1u64], [46u64, 14u64, 47u64, 21u64], [24u64, 29u64, 25u64, 19u64], [15u64, 11u64, 16u64, 46u64]],
+    [[115u64, 13u64, 116u64, 6u64], [46u64, 14u64, 47u64, 23u64], [24u64, 44u64, 25u64, 7u64], [16u64, 59u64, 17u64, 1u64]],
+    [[121u64, 12u64, 122u64, 7u64], [47u64, 12u64, 48u64, 26u64], [24u64, 39u64, 25u64, 14u64], [15u64, 22u64, 16u64, 41u64]],
+    [[121u64, 6u64, 122u64, 14u64], [47u64, 6u64, 48u64, 34u64], [24u64, 46u64, 25u64, 10u64], [15u64, 2u64, 16u64, 64u64]],
+    [[122u64, 17u64, 123u64, 4u64], [46u64, 29u64, 47u64, 14u64], [24u64, 49u64, 25u64, 10u64], [15u64, 24u64, 16u64, 46u64]],
+    [[122u64, 4u64, 123u64, 18u64], [46u64, 13u64, 47u64, 32u64], [24u64, 48u64, 25u64, 14u64], [15u64, 42u64, 16u64, 32u64]],
+    [[117u64, 20u64, 118u64, 4u64], [47u64, 40u64, 48u64, 7u64], [24u64, 43u64, 25u64, 22u64], [15u64, 10u64, 16u64, 67u64]],
+    [[118u64, 19u64, 119u64, 6u64], [47u64, 18u64, 48u64, 31u64], [24u64, 34u64, 25u64, 34u64], [15u64, 20u64, 16u64, 61u64]],
+    [[3u64, 1u64, 0u64, 0u64], [0u64, 0u64, 0u64, 0u64], [0u64, 0u64, 0u64, 0u64], [0u64, 0u64, 0u64, 0u64]],
+    [[5u64, 1u64, 0u64, 0u64], [4u64, 1u64, 0u64, 0u64], [0u64, 0u64, 0u64, 0u64], [0u64, 0u64, 0u64, 0u64]],
+    [[11u64, 1u64, 0u64, 0u64], [9u64, 1u64, 0u64, 0u64], [0u64, 0u64, 0u64, 0u64], [0u64, 0u64, 0u64, 0u64]],
+    [[16u64, 1u64, 0u64, 0u64], [14u64, 1u64, 0u64, 0u64], [10u64, 1u64, 0u64, 0u64], [0u64, 0u64, 0u64, 0u64]],
+]
+
+/// Block layout specification for one `(Version, EcLevel)` combination.
+@derive(Copy, Eq, Show)
+pub struct BlockSpec {
+    /// Data codewords in each Group 1 block.
+    pub block_1_size: u64,
+    /// Number of Group 1 blocks.
+    pub block_1_count: u64,
+    /// Data codewords in each Group 2 block (`0` if there is only one group).
+    pub block_2_size: u64,
+    /// Number of Group 2 blocks.
+    pub block_2_count: u64,
+    /// EC codewords generated per block (identical for Group 1 and Group 2).
+    pub ec_bytes_per_block: u64,
+}
+
+/// Total data codewords across Group 1 and Group 2.
+pub fn BlockSpec.total_data_bytes(s: BlockSpec) -> u64 {
+    s.block_1_size * s.block_1_count + s.block_2_size * s.block_2_count
+}
+
+/// Total EC codewords across all blocks.
+pub fn BlockSpec.total_ec_bytes(s: BlockSpec) -> u64 {
+    (s.block_1_count + s.block_2_count) * s.ec_bytes_per_block
+}
+
+/// Maximum data capacity in bits for `(version, ec_level)`.
+pub fn data_bit_capacity(version: Version, ec_level: EcLevel) -> u64 fails { QrError } {
+    let row: u64 = version.table_row()?
+    let cap: u64 = DATA_BIT_CAPACITIES[row][ec_level.index()]
+    if cap == 0u64 {
+        fail .InvalidVersion
+    }
+    cap
+}
+
+/// Fetch the ISO/IEC 18004 block layout specification for `(version, ec_level)`.
+pub fn block_spec(version: Version, ec_level: EcLevel) -> BlockSpec fails { QrError } {
+    let row: u64 = version.table_row()?
+    let col: u64 = ec_level.index()
+    let ec_b: u64 = EC_BYTES_PER_BLOCK[row][col]
+    let d: [u64; 4] = DATA_BLOCKS_SPEC[row][col]
+    if ec_b == 0u64 || d[1] == 0u64 {
+        fail .InvalidVersion
+    }
+    BlockSpec {
+        block_1_size: d[0],
+        block_1_count: d[1],
+        block_2_size: d[2],
+        block_2_count: d[3],
+        ec_bytes_per_block: ec_b,
+    }
+}
+
+/// Interleave a slice of byte blocks column-by-column (shortest blocks in Group 1 first,
+/// longest blocks in Group 2 last, per ISO/IEC 18004 §8.6).
+pub fn interleave_blocks(blocks: [Vec<u8>]) -> Vec<u8> {
+    if blocks.len() == 0u64 {
+        return []
+    }
+    let max_len: u64 = 0u64
+    let total: u64 = 0u64
+    for b in blocks {
+        let bl: u64 = b.len()
+        if bl > max_len {
+            max_len = bl
+        }
+        total += bl
+    }
+    let out: Vec<u8> = Vec.with_capacity(total)
+    for col in 0u64..max_len {
+        for b in blocks {
+            if col < b.len() {
+                out.push(b[col])
+            }
+        }
+    }
+    out
+}
+
+/// Split `rawbits` into Group 1 and Group 2 data blocks, compute Reed-Solomon EC bytes
+/// for every block, and return `(interleaved_data, interleaved_ec)`.
+pub fn construct_codewords(
+    rawbits: [u8],
+    version: Version,
+    ec_level: EcLevel,
+) -> (Vec<u8>, Vec<u8>) fails { QrError } {
+    let spec: BlockSpec = block_spec(version, ec_level)?
+    let total_data: u64 = spec.total_data_bytes()
+    if rawbits.len() != total_data {
+        fail .DataTooLong
+    }
+
+    let num_blocks: u64 = spec.block_1_count + spec.block_2_count
+    let gen_logs: Vec<u8> = rs_generator_log_poly(spec.ec_bytes_per_block)
+    let data_blocks: Vec<Vec<u8>> = Vec.with_capacity(num_blocks)
+    let ec_blocks: Vec<Vec<u8>> = Vec.with_capacity(num_blocks)
+
+    let offset: u64 = 0u64
+    for _ in 0u64..spec.block_1_count {
+        let blk: Vec<u8> = Vec.with_capacity(spec.block_1_size)
+        for j in 0u64..spec.block_1_size {
+            blk.push(rawbits[offset + j])
+        }
+        let ec: Vec<u8> = rs_encode_with_gen(blk.view_of(), gen_logs.view_of())
+        data_blocks.push(move blk)
+        ec_blocks.push(move ec)
+        offset += spec.block_1_size
+    }
+    for _ in 0u64..spec.block_2_count {
+        let blk: Vec<u8> = Vec.with_capacity(spec.block_2_size)
+        for j in 0u64..spec.block_2_size {
+            blk.push(rawbits[offset + j])
+        }
+        let ec: Vec<u8> = rs_encode_with_gen(blk.view_of(), gen_logs.view_of())
+        data_blocks.push(move blk)
+        ec_blocks.push(move ec)
+        offset += spec.block_2_size
+    }
+
+    let interleaved_data: Vec<u8> = interleave_blocks(data_blocks.view_of())
+    let interleaved_ec: Vec<u8> = interleave_blocks(ec_blocks.view_of())
+    (move interleaved_data, move interleaved_ec)
+}
+
+/// Deinterleave data and EC codewords for `(version, ec_level)`, verify that every
+/// Group 1 and Group 2 block has zero Reed-Solomon syndrome, and return the original
+/// sequential data bytes.
+pub fn deinterleave_and_verify_blocks(
+    interleaved_data: [u8],
+    interleaved_ec: [u8],
+    version: Version,
+    ec_level: EcLevel,
+) -> Vec<u8> fails { QrError } {
+    let spec: BlockSpec = block_spec(version, ec_level)?
+    let total_data: u64 = spec.total_data_bytes()
+    let total_ec: u64 = spec.total_ec_bytes()
+    if interleaved_data.len() != total_data || interleaved_ec.len() != total_ec {
+        fail .VerificationFailed
+    }
+
+    let num_blocks: u64 = spec.block_1_count + spec.block_2_count
+    let data_blocks: Vec<Vec<u8>> = Vec.with_capacity(num_blocks)
+    let ec_blocks: Vec<Vec<u8>> = Vec.with_capacity(num_blocks)
+    for _ in 0u64..spec.block_1_count {
+        data_blocks.push(Vec.with_capacity(spec.block_1_size))
+        ec_blocks.push(Vec.with_capacity(spec.ec_bytes_per_block))
+    }
+    for _ in 0u64..spec.block_2_count {
+        data_blocks.push(Vec.with_capacity(spec.block_2_size))
+        ec_blocks.push(Vec.with_capacity(spec.ec_bytes_per_block))
+    }
+
+    let max_data_len: u64 = if spec.block_2_count > 0u64 {
+        spec.block_2_size
+    } else {
+        spec.block_1_size
+    }
+    let idx: u64 = 0u64
+    for col in 0u64..max_data_len {
+        for b in 0u64..num_blocks {
+            let cap_b: u64 = if b < spec.block_1_count {
+                spec.block_1_size
+            } else {
+                spec.block_2_size
+            }
+            if col < cap_b {
+                data_blocks[b].push(interleaved_data[idx])
+                idx += 1u64
+            }
+        }
+    }
+
+    let ec_idx: u64 = 0u64
+    for _ in 0u64..spec.ec_bytes_per_block {
+        for b in 0u64..num_blocks {
+            ec_blocks[b].push(interleaved_ec[ec_idx])
+            ec_idx += 1u64
+        }
+    }
+
+    // Verify RS syndrome == 0 on every block and reassemble original data order.
+    let recovered: Vec<u8> = Vec.with_capacity(total_data)
+    for b in 0u64..num_blocks {
+        if !rs_verify(data_blocks[b].view_of(), ec_blocks[b].view_of()) {
+            fail .VerificationFailed
+        }
+        for j in 0u64..data_blocks[b].len() {
+            recovered.push(data_blocks[b][j])
+        }
+    }
+    recovered
+}
+
+/// Maximum number of erratic codewords recoverable for `(version, ec_level)` per ISO/IEC 18004.
+pub fn max_allowed_errors(version: Version, ec_level: EcLevel) -> u64 fails { QrError } {
+    let spec: BlockSpec = block_spec(version, ec_level)?
+    let p: u64 = match (version, ec_level) {
+        (.Micro(2u8), .L) => 3u64,
+        (.Normal(1u8), .L) => 3u64,
+        (.Micro(_), .L) => 2u64,
+        (.Normal(2u8), .L) => 2u64,
+        (.Micro(2u8), .M) => 2u64,
+        (.Normal(1u8), .M) => 2u64,
+        (.Normal(1u8), _) => 1u64,
+        (.Normal(3u8), .L) => 1u64,
+        _ => 0u64,
+    }
+    let total_ec: u64 = spec.total_ec_bytes()
+    (total_ec - p) / 2u64
+}

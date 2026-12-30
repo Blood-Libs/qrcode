@@ -1,0 +1,128 @@
+# qrcode
+
+Pure Blood `v0.0.26` encoder, mathematical verifier, and renderer for **QR Code** (ISO/IEC 18004, Versions 1–40 & Micro QR M1–M4) and **1D Barcodes** (**Code 128** A/B/C, **EAN-13**, **EAN-8**, **UPC-A**).
+
+- **`caps: []` and `0 unsafe`** — 100% pure, zero host capabilities, zero I/O, zero external dependencies.
+- **Freestanding-ready** — runs identically on native targets, the Blood BIR VM, and `wasm32-unknown-unknown`.
+- **Single-buffer SVG & terminal renderers** — pre-allocated `std.text.Builder` with horizontal run merging (zero per-pixel allocations).
+- **Built-in mathematical self-verification** — Reed-Solomon GF(256) syndrome verifier, BCH(15,5)/BCH(18,6) decoders, zig-zag matrix codeword extractor, and 1D barcode module decoders.
+
+## Installation
+
+```sh
+blood pkg add github:Blood-Libs/qrcode@v0.1.0
+```
+
+## Quick Start
+
+### QR Code to Compact SVG
+
+```blood
+let qr: qrcode.QrCode = qrcode.QrCode.from_str("https://github.com/Blood-Libs/qrcode")?
+let svg: str = qr.to_svg(qrcode.SvgOptions {
+    module_size: 8u64,
+    quiet_zone: 4u64,
+    dark_color: "#111111",
+    light_color: "#ffffff",
+})
+```
+
+### Terminal Unicode Half-Blocks & Matrix Access
+
+```blood
+let qr: qrcode.QrCode = qrcode.QrCode.with_error_correction_level("HELLO WORLD", .Q)?
+let terminal_art: str = qr.to_unicode_string(true)          // ▀ ▄ █ (light background)
+let dark_terminal: str = qr.to_unicode_string_inverted(true) // dark terminal background
+let ascii: str = qr.to_ascii_string(true)
+
+let width: u64 = qr.width()
+let matrix: Vec<bool> = qr.to_matrix()
+let top_left: qrcode.Color = qr.at(0u64, 0u64)
+```
+
+### Explicit Version, Micro QR, and ECI (UTF-8)
+
+```blood
+// Micro QR Code (M2-L, 13x13 modules)
+let micro: qrcode.QrCode = qrcode.QrCode.with_version("01234567", .Micro(2u8), .L)?
+
+// Explicit ECI 26 (UTF-8) with automatic minimum version selection
+let utf8_qr: qrcode.QrCode = qrcode.QrCode.with_eci("Olá, Blood!", 26u32, .M)?
+
+// Manual bitstream control (ECI, FNC1, custom segments)
+let bits: qrcode.Bits = qrcode.Bits.new(.Normal(1u8))
+bits.push_eci_designator(9u32)?
+bits.push_byte_data([0xcau8, 0xfeu8])?
+bits.push_terminator(.L)?
+let custom: qrcode.QrCode = qrcode.QrCode.with_bits(move bits, .L)?
+```
+
+### 1D Barcodes: Code 128, EAN-13, EAN-8, and UPC-A
+
+```blood
+// Code 128 with optimal DP auto-switching across Sets A, B, and C
+let c128: qrcode.barcode.Barcode = qrcode.barcode.code128("INV-20261230-OK")?
+let c128_svg: str = c128.to_svg(qrcode.barcode.BarcodeSvgOptions { show_text: true })
+
+// EAN-13 (pass 12 digits to compute the check digit, or 13 digits to validate it)
+let ean: qrcode.barcode.Barcode = qrcode.barcode.ean13("400638133393")?
+assert ean.text() == "4006381333931"
+assert ean.module_count() == 95u64
+let ean_svg: str = ean.to_svg(qrcode.barcode.BarcodeSvgOptions { show_text: true })
+
+// EAN-8 (67 modules) & UPC-A (95 modules)
+let e8: qrcode.barcode.Barcode = qrcode.barcode.ean8("9638507")?
+let upc: qrcode.barcode.Barcode = qrcode.barcode.upca("03600029145")?
+assert qrcode.barcode.verify_upca(upc.text())
+```
+
+## Architecture
+
+| File | Namespace | Responsibility |
+|---|---|---|
+| `types.blood` | `qrcode` | `QrError`, `Color`, `EcLevel`, `Version`, `Mode`, `ExtendedMode`, `MaskPattern` |
+| `rs.blood` | `qrcode` | GF(256) (`0x11D`) `GF_EXP`/`GF_LOG`, RS generator synthesis, encoding, syndrome verifier, ISO Tables 7 & 9, Group 1/2 interleaving & deinterleaving |
+| `optimize.blood` | `qrcode` | Mixed-mode segmentation state machine (`Numeric`, `Alphanumeric`, `Byte`, `Kanji`) & segment optimizer |
+| `bits.blood` | `qrcode` | Big-endian bitstream packer, ECI, FNC1, terminator & `0xEC`/`0x11` padding, `encode_auto` |
+| `canvas.blood` | `qrcode` | Finder, separator, alignment (v2–v40), timing, dark module, BCH(15,5) format & BCH(18,6) version info, zig-zag placement, mask evaluation (N1–N4) |
+| `render.blood` | `qrcode` | `SvgOptions`, `SvgPathMode` (`CompactPath`, `ModulePath`, `Rects`), UTF-8 half-block & ASCII renderers |
+| `qrcode.blood` | `qrcode` | High-level `QrCode` API + BCH format/version extraction and full RS codeword self-verification |
+| `barcode.blood` | `qrcode.barcode` | Code 128 (A/B/C DP optimizer + decoder), EAN-13, EAN-8, UPC-A (+ decoder), and 1D SVG/text renderers |
+
+## Parity Matrix vs `kennytm/qrcode-rust` (`v0.15.0`)
+
+| Feature | `qrcode-rust` | `Blood-Libs/qrcode` | Notes |
+|---|---|---|---|
+| Normal QR Versions 1–40 × L/M/Q/H | Yes | Yes | Bit-for-bit parity on ISO Annex I and all 160 block configs |
+| Micro QR Versions M1–M4 × L/M/Q | Yes | Yes | Exact Annex I M2-L matrix & half-byte terminators |
+| Modes: Numeric, Alphanumeric, Byte, Kanji | Yes | Yes | Plus strict input validation (`QrError.InvalidCharacter`) |
+| ECI designators & FNC1 (1st/2nd pos) | Yes | Yes | Plus `QrCode.with_eci` convenience constructor |
+| Optimal mixed-mode segmentation | Yes | Yes | Exact state-machine parser & merger parity |
+| Reed-Solomon GF(256) (`0x11D`) | Yes | Yes | Dynamic generator synthesis + built-in syndrome verifier (`rs_verify`) |
+| BCH(15,5) Format & BCH(18,6) Version Info | Lookup table | Computed + decoded | Dynamic BCH computation verified against all ISO codewords |
+| 8 Mask Patterns + N1–N4 Penalty Evaluation | Yes | Yes | Exact parity on Annex I and upstream penalty vectors |
+| SVG Renderer | Per-module `<path>` | Compact `<path>`, Module `<path>`, `<rect>` | Zero per-pixel allocs via `std.text.Builder` |
+| UTF-8 Half-Block (`▀▄█ `) & ASCII Renderers | Yes | Yes | Normal & inverted terminal modes |
+| Matrix extraction & RS self-verifier | No | Yes | `extract_format_info`, `extract_version_info`, `extract_and_verify_codewords` |
+| Code 128 (A/B/C optimal DP + checksum + SVG) | No | Yes | `qrcode.barcode` submodule + module decoder |
+| EAN-13 / EAN-8 / UPC-A (+ check digit + SVG) | No | Yes | `qrcode.barcode` submodule + module decoder |
+| Raster PNG / EPS / PIC backends | Optional crates | Not included | Core is `caps: []` zero-dependency; consume `to_matrix()` / `to_colors()` |
+
+## Known Limitations
+
+- **No raster PNG / EPS / PIC output:** By design, this package declares `caps: []` and zero external dependencies. Raster image callers can consume `QrCode.to_matrix()`, `QrCode.to_colors()`, or `QrCode.at(x, y)` directly into any image buffer, or render crisp vector output via `to_svg`.
+- **QR decoding from camera/images is out of scope:** The included `extract_and_verify_codewords` and `decode_*_modules` helpers verify ideal module grids (and reject corrupted BCH/RS/checksum blocks) rather than performing image perspective correction or error-locator decoding.
+- **Structured Append:** The mode indicator (`ExtendedMode.StructuredAppend`) is supported on `Bits`, while multi-symbol splitting and parity calculation are left to callers.
+- **Code 128 FNC1/GS1-128:** `CODE128_FNC1` is defined and decoded, while automatic GS1 Application Identifier framing is not built in.
+
+## Verification
+
+```sh
+blood check
+blood test --engine vm
+blood lint
+```
+
+## License & Credits
+
+Licensed under the [MIT License](LICENSE). See [NOTICE.md](NOTICE.md) for upstream attribution to `kennytm/qrcode-rust` (`v0.15.0`, MIT / Apache-2.0).

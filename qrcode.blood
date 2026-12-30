@@ -1,0 +1,329 @@
+/// High-level QR Code encoder, inspection, mathematical self-verification, and rendering API.
+namespace qrcode
+
+/// An encoded ISO/IEC 18004 QR Code or Micro QR Code symbol.
+@derive(Eq)
+pub struct QrCode {
+    priv content: Vec<Color>,
+    priv version: Version,
+    priv ec_level: EcLevel,
+    priv mask: MaskPattern,
+    priv width: u64,
+}
+
+/// Construct a QR Code from binary `data` using `EcLevel.M` and the smallest Normal version `1..=40`.
+pub fn QrCode.new(data: [u8]) -> QrCode fails { QrError } {
+    QrCode.with_error_correction_level(data, .M)?
+}
+
+/// Construct a QR Code from UTF-8 text `s` using `EcLevel.M` and the smallest Normal version `1..=40`.
+pub fn QrCode.from_str(s: str) -> QrCode fails { QrError } {
+    let bytes: [u8] = s
+    QrCode.with_error_correction_level(bytes, .M)?
+}
+
+/// Construct a QR Code from UTF-8 text `s` at a specific `ec_level`.
+pub fn QrCode.from_str_with_ec(s: str, ec_level: EcLevel) -> QrCode fails { QrError } {
+    let bytes: [u8] = s
+    QrCode.with_error_correction_level(bytes, ec_level)?
+}
+
+/// Construct a QR Code from binary `data` at a specific `ec_level` (smallest Normal version `1..=40`).
+pub fn QrCode.with_error_correction_level(data: [u8], ec_level: EcLevel) -> QrCode fails { QrError } {
+    let bits: Bits = encode_auto(data, ec_level)?
+    QrCode.with_bits(move bits, ec_level)?
+}
+
+/// Construct a QR Code for an explicit `version` (Normal `1..=40` or Micro `1..=4`) and `ec_level`.
+pub fn QrCode.with_version(
+    data: [u8],
+    version: Version,
+    ec_level: EcLevel,
+) -> QrCode fails { QrError } {
+    let _ = data_bit_capacity(version, ec_level)?
+    let bits: Bits = Bits.new(version)
+    bits.push_optimal_data(data)?
+    bits.push_terminator(ec_level)?
+    QrCode.with_bits(move bits, ec_level)?
+}
+
+/// Construct a QR Code with an explicit ECI designator (e.g., `26` for UTF-8) followed by Byte-mode
+/// `data`, automatically choosing the smallest Normal version `1..=40`.
+pub fn QrCode.with_eci(
+    data: [u8],
+    eci_designator: u32,
+    ec_level: EcLevel,
+) -> QrCode fails { QrError } {
+    if eci_designator > 999_999u32 {
+        fail .InvalidEciDesignator
+    }
+    let eci_bits: u64 = 4u64 + if eci_designator <= 127u32 {
+        8u64
+    } else if eci_designator <= 16_383u32 {
+        16u64
+    } else {
+        24u64
+    }
+    let tiers: [u8; 3] = [9u8, 26u8, 40u8]
+    for tier_v in tiers {
+        let probe: Version = .Normal(tier_v)
+        let total_bits: u64 = eci_bits + 4u64 + Mode.Byte.length_bits_count(probe) + data.len() * 8u64
+        let cap: u64 = data_bit_capacity(probe, ec_level)?
+        if total_bits <= cap {
+            let min_ver: Version = find_min_version(total_bits, ec_level)
+            let bits: Bits = Bits.new(min_ver)
+            bits.push_eci_designator(eci_designator)?
+            bits.push_byte_data(data)?
+            bits.push_terminator(ec_level)?
+            return QrCode.with_bits(move bits, ec_level)?
+        }
+    }
+    fail .DataTooLong
+}
+
+/// Construct a QR Code from a manually constructed, terminated `Bits` buffer.
+pub fn QrCode.with_bits(move bits: Bits, ec_level: EcLevel) -> QrCode fails { QrError } {
+    let version: Version = bits.version()
+    let raw_bytes: Vec<u8> = bits.into_bytes()
+    let (encoded_data, ec_data) = construct_codewords(raw_bytes.view_of(), version, ec_level)?
+    let canvas: Canvas = Canvas.new(version, ec_level)
+    canvas.draw_all_functional_patterns()
+    canvas.draw_data(encoded_data.view_of(), ec_data.view_of())
+    let (best_canvas, best_mask) = canvas.apply_best_mask()?
+    let w: u64 = version.width()
+    QrCode {
+        content: best_canvas.into_colors(),
+        version,
+        ec_level,
+        mask: best_mask,
+        width: w,
+    }
+}
+
+/// Symbol version (Normal `1..=40` or Micro `1..=4`).
+pub fn QrCode.version(q: QrCode) -> Version {
+    q.version
+}
+
+/// Error correction level of `q`.
+pub fn QrCode.error_correction_level(q: QrCode) -> EcLevel {
+    q.ec_level
+}
+
+/// Winning ISO mask pattern selected for `q`.
+pub fn QrCode.mask_pattern(q: QrCode) -> MaskPattern {
+    q.mask
+}
+
+/// Side length of `q` in modules (excluding quiet zone).
+pub fn QrCode.width(q: QrCode) -> u64 {
+    q.width
+}
+
+/// Module color at column `x`, row `y` (`0 <= x, y < width`).
+pub fn QrCode.at(q: QrCode, x: u64, y: u64) -> Color {
+    q.content[y * q.width + x]
+}
+
+/// Whether `(x, y)` is a functional pattern module.
+pub fn QrCode.is_functional(q: QrCode, x: u64, y: u64) -> bool {
+    is_functional_module(q.version, x, y)
+}
+
+/// Maximum number of erratic codewords recoverable for this symbol.
+pub fn QrCode.max_allowed_errors(q: QrCode) -> u64 {
+    max_allowed_errors(q.version, q.ec_level) ?? 0u64
+}
+
+/// Flat row-major boolean matrix (`true` = dark, `false` = light) of length `width * width`.
+pub fn QrCode.to_matrix(q: QrCode) -> Vec<bool> {
+    let out: Vec<bool> = Vec.with_capacity(q.content.len())
+    for c in q.content {
+        out.push(c.is_dark())
+    }
+    out
+}
+
+/// Clone the flat row-major `Vec<Color>` of modules.
+pub fn QrCode.to_colors(q: QrCode) -> Vec<Color> {
+    q.content.clone()
+}
+
+/// Consume `q` and return its flat row-major `Vec<Color>`.
+pub fn QrCode.into_colors(move q: QrCode) -> Vec<Color> {
+    q.content
+}
+
+/// Render `q` to an SVG string configured by `opts`.
+pub fn QrCode.to_svg(q: QrCode, opts: SvgOptions) -> str {
+    render_svg(q.content.view_of(), q.width, opts)
+}
+
+/// Render `q` as a compact UTF-8 half-block string (`▀`, `▄`, `█`, ` `) for terminal display.
+pub fn QrCode.to_unicode_string(q: QrCode, quiet_zone: bool) -> str {
+    let qz: u64 = if !quiet_zone {
+        0u64
+    } else if q.version.is_micro() {
+        2u64
+    } else {
+        4u64
+    }
+    render_unicode_half_blocks(q.content.view_of(), q.width, qz, false)
+}
+
+/// Render `q` as an inverted UTF-8 half-block string (ideal for dark-background terminals).
+pub fn QrCode.to_unicode_string_inverted(q: QrCode, quiet_zone: bool) -> str {
+    let qz: u64 = if !quiet_zone {
+        0u64
+    } else if q.version.is_micro() {
+        2u64
+    } else {
+        4u64
+    }
+    render_unicode_half_blocks(q.content.view_of(), q.width, qz, true)
+}
+
+/// Render `q` as an ASCII art string (`##` for dark, `  ` for light).
+pub fn QrCode.to_ascii_string(q: QrCode, quiet_zone: bool) -> str {
+    let qz: u64 = if !quiet_zone {
+        0u64
+    } else if q.version.is_micro() {
+        2u64
+    } else {
+        4u64
+    }
+    render_custom_string(q.content.view_of(), q.width, "##", "  ", qz)
+}
+
+/// Render `q` with custom dark/light module strings and no quiet zone (matches `qrcode-rust`).
+pub fn QrCode.to_debug_str(q: QrCode, dark_str: str, light_str: str) -> str {
+    render_custom_string(q.content.view_of(), q.width, dark_str, light_str, 0u64)
+}
+
+/// Read an N-bit big-endian integer from `q` at the given signed-wrapping coordinates.
+priv fn QrCode.read_bits_at(q: QrCode, coords: [(i64, i64)]) -> u32 {
+    let wi: i64 = q.width.to_i64()
+    let acc: u32 = 0u32
+    for pt in coords {
+        let nx: u64 = (if pt.0 < 0i64 { pt.0 + wi } else { pt.0 }).to_u64()
+        let ny: u64 = (if pt.1 < 0i64 { pt.1 + wi } else { pt.1 }).to_u64()
+        let bit: u32 = if q.at(nx, ny).is_dark() { 1u32 } else { 0u32 }
+        acc = (acc << 1u32) | bit
+    }
+    acc
+}
+
+/// Extract both 15-bit Format Information copies from a Normal QR matrix and verify BCH decoding.
+pub fn QrCode.extract_format_info(q: QrCode) -> (EcLevel, MaskPattern) fails { QrError } {
+    if q.version.is_micro() {
+        fail .UnsupportedCharacterSet
+    }
+    let main_bits: u16 = q.read_bits_at(FORMAT_COORDS_QR_MAIN).to_u16()
+    let side_bits: u16 = q.read_bits_at(FORMAT_COORDS_QR_SIDE).to_u16()
+    if main_bits != side_bits {
+        fail .VerificationFailed
+    }
+    // Also verify mandatory dark module at (8, width - 8).
+    if !q.at(8u64, q.width - 8u64).is_dark() {
+        fail .VerificationFailed
+    }
+    match decode_format_info_qr(main_bits) {
+        .Some(pair) => pair,
+        .None => fail .VerificationFailed,
+    }
+}
+
+/// Extract and verify both 18-bit Version Information copies from a Normal v7..=40 QR matrix.
+/// Returns `Option.None` for versions 1..=6 and Micro QR.
+pub fn QrCode.extract_version_info(q: QrCode) -> Option<u8> fails { QrError } {
+    match q.version {
+        .Micro(_) => .None,
+        .Normal(v) => {
+            if v < 7u8 {
+                return .None
+            }
+            let bl_bits: u32 = q.read_bits_at(VERSION_COORDS_BL)
+            let tr_bits: u32 = q.read_bits_at(VERSION_COORDS_TR)
+            if bl_bits != tr_bits {
+                fail .VerificationFailed
+            }
+            match decode_version_info(bl_bits) {
+                .Some(decoded_v) => {
+                    if decoded_v != v {
+                        fail .VerificationFailed
+                    }
+                    .Some(decoded_v)
+                }
+                .None => fail .VerificationFailed,
+            }
+        }
+    }
+}
+
+/// Unmask the matrix using its embedded Format Info, walk all data modules in zig-zag order,
+/// deinterleave all Group 1 & Group 2 blocks, verify Reed-Solomon syndromes == 0 on every block,
+/// and return the exact recovered sequential data codewords.
+pub fn QrCode.extract_and_verify_codewords(q: QrCode) -> Vec<u8> fails { QrError } {
+    let (ec_level, mask) = match q.version {
+        .Normal(_) => {
+            let _ = q.extract_version_info()?
+            q.extract_format_info()?
+        }
+        .Micro(_) => (q.ec_level, q.mask),
+    }
+
+    let spec: BlockSpec = block_spec(q.version, ec_level)?
+    let total_data: u64 = spec.total_data_bytes()
+    let total_ec: u64 = spec.total_ec_bytes()
+    let half_last: bool = match (q.version, ec_level) {
+        (.Micro(1u8), .L) => true,
+        (.Micro(3u8), .L) => true,
+        (.Micro(3u8), .M) => true,
+        _ => false,
+    }
+
+    let total_bits_needed: u64 = (total_data + total_ec) * 8u64
+    let raw_bits: Vec<u8> = zigzag_extract_bits(
+        q.content.view_of(),
+        q.version,
+        mask,
+        total_bits_needed,
+    )
+
+    let bit_pos: u64 = 0u64
+    let data_interleaved: Vec<u8> = Vec.with_capacity(total_data)
+    for i in 0u64..total_data {
+        let count: u64 = if half_last && i == total_data - 1u64 { 4u64 } else { 8u64 }
+        if bit_pos + count > raw_bits.len() {
+            fail .VerificationFailed
+        }
+        let byte: u8 = 0u8
+        for k in 0u64..count {
+            let sh: u8 = (7u64 - k).to_u8()
+            byte = byte | (raw_bits[bit_pos + k] << sh)
+        }
+        bit_pos += count
+        data_interleaved.push(byte)
+    }
+
+    let ec_interleaved: Vec<u8> = Vec.with_capacity(total_ec)
+    for _ in 0u64..total_ec {
+        if bit_pos + 8u64 > raw_bits.len() {
+            fail .VerificationFailed
+        }
+        let byte: u8 = 0u8
+        for k in 0u64..8u64 {
+            let sh: u8 = (7u64 - k).to_u8()
+            byte = byte | (raw_bits[bit_pos + k] << sh)
+        }
+        bit_pos += 8u64
+        ec_interleaved.push(byte)
+    }
+
+    deinterleave_and_verify_blocks(
+        data_interleaved.view_of(),
+        ec_interleaved.view_of(),
+        q.version,
+        ec_level,
+    )?
+}

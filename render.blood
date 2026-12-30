@@ -1,0 +1,256 @@
+/// Pure renderers for QR Code matrices: compact SVG (`std.text.Builder`, zero allocs per module),
+/// UTF-8 half-block terminal strings (`▀▄█ `), and ASCII / custom-character strings.
+namespace qrcode
+
+/// SVG path emission strategy.
+@derive(Copy, Eq, Show)
+pub enum SvgPathMode {
+    /// Merge contiguous horizontal dark runs per row into a single compact `<path>` (default).
+    CompactPath,
+    /// Emit one subpath per dark module inside a single `<path>` (matches `qrcode-rust`).
+    ModulePath,
+    /// Emit merged horizontal dark runs as individual `<rect>` elements.
+    Rects,
+}
+
+/// Configuration options for `QrCode.to_svg`.
+@derive(Eq, Show)
+pub struct SvgOptions {
+    /// Pixel size of one QR module (default `8`).
+    pub module_size: u64 = 8u64,
+    /// Quiet zone border in modules on every side (default `4`; ISO uses `2` for Micro QR).
+    pub quiet_zone: u64 = 4u64,
+    /// Foreground (dark module) SVG fill color (default `"#000000"`).
+    pub dark_color: str = "#000000",
+    /// Background (light module) SVG fill color (default `"#ffffff"`).
+    pub light_color: str = "#ffffff",
+    /// Geometry emission mode (default `SvgPathMode.CompactPath`).
+    pub path_mode: SvgPathMode = .CompactPath,
+    /// Whether to include the `<?xml version="1.0" ...?>` declaration (default `true`).
+    pub include_xml_header: bool = true,
+    /// Invert dark and light modules (default `false`).
+    pub invert: bool = false,
+}
+
+/// Default SVG options for a Normal QR Code (module size 8, quiet zone 4, compact path).
+pub fn SvgOptions.default() -> SvgOptions {
+    SvgOptions {}
+}
+
+/// Default SVG options tuned to `version` (quiet zone 2 for Micro QR, 4 for Normal QR).
+pub fn SvgOptions.for_version(version: Version) -> SvgOptions {
+    let qz: u64 = if version.is_micro() { 2u64 } else { 4u64 }
+    SvgOptions { quiet_zone: qz }
+}
+
+/// Render a row-major `Color` matrix of side `width` into an SVG document using `std.text.Builder`
+/// with single-buffer pre-allocation (zero per-pixel allocations).
+pub fn render_svg(colors: [Color], width: u64, opts: SvgOptions) -> str {
+    let ms: u64 = if opts.module_size == 0u64 { 1u64 } else { opts.module_size }
+    let qz: u64 = opts.quiet_zone
+    let total_mods: u64 = width + 2u64 * qz
+    let px: u64 = total_mods * ms
+
+    let fg: str = if opts.invert { opts.light_color } else { opts.dark_color }
+    let bg: str = if opts.invert { opts.dark_color } else { opts.light_color }
+
+    // Pre-size builder generously so the inner loop performs zero reallocations.
+    let est_cap: u64 = 256u64 + width * width * 12u64
+    let b: std.text.Builder = std.text.Builder.with_capacity(est_cap)
+
+    if opts.include_xml_header {
+        b.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>")
+    }
+    b.push_str("<svg xmlns=\"http://www.w3.org/2000/svg\" version=\"1.1\" width=\"")
+    b.push_u64(px)
+    b.push_str("\" height=\"")
+    b.push_u64(px)
+    b.push_str("\" viewBox=\"0 0 ")
+    b.push_u64(px)
+    b.push_byte(' ')
+    b.push_u64(px)
+    b.push_str("\" shape-rendering=\"crispEdges\"><path d=\"M0 0h")
+    b.push_u64(px)
+    b.push_byte('v')
+    b.push_u64(px)
+    b.push_str("H0z\" fill=\"")
+    b.push_str(bg)
+    b.push_str("\"/>")
+
+    match opts.path_mode {
+        .CompactPath => {
+            b.push_str("<path fill=\"")
+            b.push_str(fg)
+            b.push_str("\" d=\"")
+            for y in 0u64..width {
+                let row_base: u64 = y * width
+                let py: u64 = (y + qz) * ms
+                let x: u64 = 0u64
+                while x < width {
+                    if !colors[row_base + x].is_dark() {
+                        x += 1u64
+                        continue
+                    }
+                    let run_start: u64 = x
+                    while x < width && colors[row_base + x].is_dark() {
+                        x += 1u64
+                    }
+                    let run_w: u64 = (x - run_start) * ms
+                    let px_x: u64 = (run_start + qz) * ms
+                    b.push_byte('M')
+                    b.push_u64(px_x)
+                    b.push_byte(' ')
+                    b.push_u64(py)
+                    b.push_byte('h')
+                    b.push_u64(run_w)
+                    b.push_byte('v')
+                    b.push_u64(ms)
+                    b.push_str("h-")
+                    b.push_u64(run_w)
+                    b.push_byte('z')
+                }
+            }
+            b.push_str("\"/></svg>")
+        }
+        .ModulePath => {
+            b.push_str("<path fill=\"")
+            b.push_str(fg)
+            b.push_str("\" d=\"")
+            for y in 0u64..width {
+                let row_base: u64 = y * width
+                let py: u64 = (y + qz) * ms
+                for x in 0u64..width {
+                    if colors[row_base + x].is_dark() {
+                        let px_x: u64 = (x + qz) * ms
+                        b.push_byte('M')
+                        b.push_u64(px_x)
+                        b.push_byte(' ')
+                        b.push_u64(py)
+                        b.push_byte('h')
+                        b.push_u64(ms)
+                        b.push_byte('v')
+                        b.push_u64(ms)
+                        b.push_str("h-")
+                        b.push_u64(ms)
+                        b.push_byte('z')
+                    }
+                }
+            }
+            b.push_str("\"/></svg>")
+        }
+        .Rects => {
+            b.push_str("<g fill=\"")
+            b.push_str(fg)
+            b.push_str("\">")
+            for y in 0u64..width {
+                let row_base: u64 = y * width
+                let py: u64 = (y + qz) * ms
+                let x: u64 = 0u64
+                while x < width {
+                    if !colors[row_base + x].is_dark() {
+                        x += 1u64
+                        continue
+                    }
+                    let run_start: u64 = x
+                    while x < width && colors[row_base + x].is_dark() {
+                        x += 1u64
+                    }
+                    let run_w: u64 = (x - run_start) * ms
+                    let px_x: u64 = (run_start + qz) * ms
+                    b.push_str("<rect x=\"")
+                    b.push_u64(px_x)
+                    b.push_str("\" y=\"")
+                    b.push_u64(py)
+                    b.push_str("\" width=\"")
+                    b.push_u64(run_w)
+                    b.push_str("\" height=\"")
+                    b.push_u64(ms)
+                    b.push_str("\"/>")
+                }
+            }
+            b.push_str("</g></svg>")
+        }
+    }
+    b.finish()
+}
+
+/// Sample module darkness at `(x, y)` inside a padded grid (`quiet_zone` border around `width x width`).
+priv fn padded_bit(colors: [Color], width: u64, qz: u64, x: u64, y: u64, invert: bool) -> u8 {
+    let dark: bool = if x >= qz && x < width + qz && y >= qz && y < width + qz {
+        colors[(y - qz) * width + (x - qz)].is_dark()
+    } else {
+        false
+    }
+    let val: bool = if invert { !dark } else { dark }
+    if val { 1u8 } else { 0u8 }
+}
+
+/// Render a QR Code matrix as compact UTF-8 half-blocks (` `, `▄`, `▀`, `█`), packing 2 rows per line.
+/// Matches `qrcode-rust`'s `render::unicode::Dense1x2`.
+pub fn render_unicode_half_blocks(
+    colors: [Color],
+    width: u64,
+    qz: u64,
+    invert: bool,
+) -> str {
+    let total: u64 = width + 2u64 * qz
+    let lines: u64 = (total + 1u64) / 2u64
+    let b: std.text.Builder = std.text.Builder.with_capacity(lines * (total * 3u64 + 1u64))
+
+    let y: u64 = 0u64
+    while y < total {
+        if y > 0u64 {
+            b.push_byte('\n')
+        }
+        let has_bot: bool = y + 1u64 < total
+        for x in 0u64..total {
+            let top: u8 = padded_bit(colors, width, qz, x, y, invert)
+            let bot: u8 = if has_bot {
+                padded_bit(colors, width, qz, x, y + 1u64, invert)
+            } else {
+                0u8
+            }
+            let code: u8 = top * 2u8 + bot
+            match code {
+                0u8 => b.push_byte(' '),
+                1u8 => b.push_str("\u{2584}"),
+                2u8 => b.push_str("\u{2580}"),
+                _ => b.push_str("\u{2588}"),
+            }
+        }
+        y += 2u64
+    }
+    b.finish()
+}
+
+/// Render a QR Code matrix using custom strings for dark and light modules.
+pub fn render_custom_string(
+    colors: [Color],
+    width: u64,
+    dark_str: str,
+    light_str: str,
+    qz: u64,
+) -> str {
+    let total: u64 = width + 2u64 * qz
+    let cell_max: u64 = if dark_str.len() >= light_str.len() { dark_str.len() } else { light_str.len() }
+    let b: std.text.Builder = std.text.Builder.with_capacity(total * (total * cell_max + 1u64))
+
+    for y in 0u64..total {
+        if y > 0u64 {
+            b.push_byte('\n')
+        }
+        for x in 0u64..total {
+            let is_dark: bool = if x >= qz && x < width + qz && y >= qz && y < width + qz {
+                colors[(y - qz) * width + (x - qz)].is_dark()
+            } else {
+                false
+            }
+            if is_dark {
+                b.push_str(dark_str)
+            } else {
+                b.push_str(light_str)
+            }
+        }
+    }
+    b.finish()
+}
