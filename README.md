@@ -1,7 +1,7 @@
 # qrcode
 
 <!-- blood-libs:header:start -->
-<p align="left"><a href="https://github.com/Blood-Libs/qrcode/actions/workflows/ci.yml"><img src="https://github.com/Blood-Libs/qrcode/actions/workflows/ci.yml/badge.svg" alt="CI"></a> <img src="https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/blood-v0026.svg" alt="Blood v0.0.26"> <img src="https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/caps-empty.svg" alt="caps: []"> <img src="https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/unsafe-zero.svg" alt="0 unsafe"> <img src="https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/wasm-freestanding.svg" alt="wasm32 0 imports"> <img src="https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/license-mit.svg" alt="MIT"></p>
+<p align="left"><a href="https://github.com/Blood-Libs/qrcode/actions/workflows/ci.yml"><img src="https://github.com/Blood-Libs/qrcode/actions/workflows/ci.yml/badge.svg" alt="CI"></a> <img src="https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/blood-v0026.svg" alt="Blood v0.0.26"> <img src="https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/caps-empty.svg" alt="caps: []"> <img src="https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/unsafe-zero.svg" alt="0 unsafe"> <img src="https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/wasm-freestanding.svg" alt="wasm32 0 imports"> <img src="https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/license-mit.svg" alt="MIT"> <a href="https://nerdofertas.com/"><img src="https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/sponsor-nerd-ofertas.svg" alt="sponsor: Nerd Ofertas"></a></p>
 
 > **Install (`Blood v0.0.26`):** `blood pkg add github:Blood-Libs/qrcode@v0.2.0`
 > **Docs & Benchmarks:** [blood-libs.github.io/qrcode/](https://blood-libs.github.io/qrcode/) · **Catalog:** [Blood-Libs Catalog](https://github.com/Blood-Libs/.github/blob/main/CATALOG.md) · **All 340 benchmarks:** [Blood-Libs/benchmarks](https://github.com/Blood-Libs/benchmarks) · **Category:** Compression & Integrity
@@ -157,6 +157,22 @@ Measured on Linux x86_64 (AMD Ryzen 9 9950X3D, Ubuntu 24.04 Docker, Clang 18.1.3
 
 > **Honest note:** With exact ISO/IEC 18004 pixel-for-pixel matrix parity across all 80 payloads, Blood is **64.52× faster natively** and **77.98× faster in WASM32**, while compiling a full QR + Reed-Solomon encoder into just **`13.3 KiB`** `Oz` gzipped WASM (−37% vs Rust), 42% smaller ELF, and 27% lower RSS.
 <!-- blood-libs:benchmarks:end -->
+
+<!-- blood-libs:sponsor:start -->
+## Sponsor
+
+<p align="center">
+  <a href="https://nerdofertas.com/">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/sponsor-strip-dark.svg">
+      <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/sponsor-strip-light.svg">
+      <img alt="Maintained and sponsored by Nerd Ofertas (nerdofertas.com)" src="https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/sponsor-strip-light.svg" width="100%">
+    </picture>
+  </a>
+</p>
+
+Maintained and sponsored by [Nerd Ofertas](https://nerdofertas.com/).
+<!-- blood-libs:sponsor:end -->
 
 ## License & Credits
 
