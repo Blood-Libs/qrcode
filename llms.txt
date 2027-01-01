@@ -1,0 +1,29 @@
+# qrcode (Blood-Libs)
+
+> Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) ISO/IEC 18004 QR Code (v1-v40, Reed-Solomon, SVG) and Code128/EAN-13 barcode encoder
+
+- Version: v0.2.0
+- Package name: qrcode
+- Install: `blood pkg add github:Blood-Libs/qrcode@v0.2.0`
+- License: MIT
+- Purity: caps: [], 0 unsafe, freestanding wasm32-unknown-unknown
+- Category: Media, 3D & Graphics
+- Repository: https://github.com/Blood-Libs/qrcode
+- Docs: https://blood-libs.github.io/qrcode/
+- Benchmarks: https://blood-libs.github.io/benchmarks/
+
+## Benchmark Summary (vs Rust 1.101, Ryzen 9 9950X3D)
+- Native x86_64: Blood 1.278 ms vs Rust 82.45 ms (64.52x Rust/Blood)
+- WASM32: Blood 1.625 ms vs Rust 126.74 ms
+- Native ELF: Blood 217.1 KiB vs Rust 337.8 KiB (-36%)
+- Peak RSS: Blood 1712 KiB vs Rust 2224 KiB (-23%)
+
+## Modules (8 source files, 6830 LOC, 45 pub fn)
+- `barcode.blood` (1058 LOC, 16 pub fn, 18 pub types)
+- `bits.blood` (420 LOC, 2 pub fn, 1 pub types)
+- `canvas.blood` (2126 LOC, 7 pub fn, 2 pub types)
+- `optimize.blood` (200 LOC, 3 pub fn, 1 pub types)
+- `qrcode.blood` (335 LOC, 0 pub fn, 1 pub types)
+- `render.blood` (261 LOC, 3 pub fn, 2 pub types)
+- `rs.blood` (817 LOC, 14 pub fn, 6 pub types)
+- `types.blood` (353 LOC, 0 pub fn, 7 pub types)
